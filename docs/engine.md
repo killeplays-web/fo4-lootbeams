@@ -1,0 +1,12 @@
+# Native integration gates
+
+Loot Shine (sibling project) already uses TES::ForEachReferenceInRange, ObjectRefHandle and F4SE task dispatch, plus a preplaced light with MoveRefrToPosition. These are candidates for reuse after checking its exact dependency revision, licensing and 1.11.240 ABI. Do not copy its single-target architecture or shared material mutation.
+
+1. Pin the CommonLibF4 revision with AE support. Reject non-1.11.240 before any relocation or hook. Implement bounded main-thread scans and a separate frame update. Resolve handles, verify loaded 3D and base form type WEAP, reject disabled/deleted/inventory refs and validate world/cell.
+2. Extract effective instance damage, value, fire rate, range, capacity, functional OMOD contributions and legendary keywords. Calibrate fixed category distributions on vanilla/DLC data and optionally a deterministic load-order corpus; do not classify by absolute price alone. Missing fields remain unknown. Do not use player perks, barter multipliers, or cosmetic OMOD counts.
+3. Create independent render objects anchored at item world bounds, not inheriting weapon rotation. Use a two-sided alpha/additive depth-tested beam, horizontal halo, motes. Supply expanded world bounds for all visible geometry; verify engine culling and camera basis. Core quad geometry is not a rendering backend.
+4. Prefer real engine-managed non-shadow lights. If registration cannot be verified, use four preplaced initially disabled ESL-backed light refs with separate light forms; reset after load. No PlaceAtMe loop. Test lighting color updates, cell transfers, enable/disable and cleanup; fail independently of the beam backend. Do not ship until runtime verified.
+5. Keep visuals nonpersistent; avoid holding raw engine pointers across frames. Unload cleanup before stale scene nodes are accessed. Do not interfere with Loot Shine's own references. Test load, pause, pickup, disabling and rapid cell traversal.
+6. Produce native DLL and game assets only after the runtime adapter builds. Core CI does not verify any of these integration gates.
+
+The initial palette, score thresholds and light cap are provisional design defaults, not extracted BL2 measurements.
