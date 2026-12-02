@@ -2,6 +2,7 @@
 #include <RE/Fallout.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
+#include "death_drop.hpp"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -73,6 +74,7 @@ void scan(){
     auto tes=RE::TES::GetSingleton();
     auto ui=RE::UI::GetSingleton();
     if(!player||!tes||!player->GetParentCell()||!ui||ui->menuMode>0||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu")))return;
+    deathdrop::tick();
     auto at=player->GetPosition();
     std::vector<Snapshot> found;
     tes->ForEachReferenceInRange(at,radius,[&](RE::TESObjectREFR* ref){
@@ -130,13 +132,14 @@ void message(F4SE::MessagingInterface::Message* m){
     switch(m->type){
     case F4SE::MessagingInterface::kGameDataReady:
         calibrate();
+        deathdrop::registerSink();
         if(!started.exchange(true))std::thread(loop).detach();
         break;
     case F4SE::MessagingInterface::kPreLoadGame:
-        active=false;snapshot.clear();reported.clear();break;
+        active=false;deathdrop::clear();snapshot.clear();reported.clear();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        snapshot.clear();reported.clear();active=true;break;
+        snapshot.clear();reported.clear();deathdrop::begin();active=true;break;
     default:break;
     }
 }

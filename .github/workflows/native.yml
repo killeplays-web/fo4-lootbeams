@@ -22,5 +22,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: LootBeams-DIAGNOSTIC-NOT-FULL-MOD
-          path: build/windows/x64/releasedbg/LootBeams.dll
+          path: |
+            build/windows/x64/releasedbg/LootBeams.dll
+            res/F4SE/Plugins/LootBeams.ini
           if-no-files-found: error
