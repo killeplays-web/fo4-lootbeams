@@ -1,0 +1,26 @@
+name: Native diagnostic build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin CommonLibF4
+        shell: pwsh
+        run: |
+          git clone https://github.com/libxse/commonlibf4 lib/commonlibf4
+          cd lib/commonlibf4
+          git checkout 7c8c6f8a349ac85abf6fc8a7e5a71732d9339954
+          git submodule update --init --recursive
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - run: xmake f -m releasedbg -y
+      - run: xmake build -y
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LootBeams-DIAGNOSTIC-NOT-FULL-MOD
+          path: build/windows/x64/releasedbg/LootBeams.dll
+          if-no-files-found: error
