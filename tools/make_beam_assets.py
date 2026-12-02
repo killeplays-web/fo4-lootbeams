@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Original procedural loot effects; FO4 NIF serialization adapted from sibling Loot Shine tools by jwvdqx. No game or Borderlands assets are redistributed."""
+import os, math, struct
+from PIL import Image
+ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEX_OUT=os.path.join(ROOT,"res","textures","Effects","LootBeams")
+NIF_OUT=os.path.join(ROOT,"res","meshes","Effects","LootBeams")
+STYLES=[((.92,.94,1),94,8,18),((.20,1,.20),108,8.5,20),((.18,.45,1),122,9,23),((.67,.24,1),136,10,26),((1,.49,.08),150,11,30),((.18,1,.86),164,12,33)]
+def write_dds(path, levels):
+    """Uncompressed 32-bit A8R8G8B8 DDS with a full mip chain. levels: list of RGBA images."""
+    w, h = levels[0].size
+    DDSD_CAPS, DDSD_HEIGHT, DDSD_WIDTH, DDSD_PITCH, DDSD_PIXELFORMAT, DDSD_MIPMAPCOUNT = 0x1, 0x2, 0x4, 0x8, 0x1000, 0x20000
+    DDPF_ALPHAPIXELS, DDPF_RGB = 0x1, 0x40
+    DDSCAPS_COMPLEX, DDSCAPS_TEXTURE, DDSCAPS_MIPMAP = 0x8, 0x1000, 0x400000
+    header = struct.pack(
+        "<4sIIIIIII44sIIIIIIIIIIIII",
+        b"DDS ", 124,
+        DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PITCH | DDSD_PIXELFORMAT | DDSD_MIPMAPCOUNT,
+        h, w, w * 4, 0, len(levels), b"\0" * 44,
+        32, DDPF_RGB | DDPF_ALPHAPIXELS, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000,
+        DDSCAPS_COMPLEX | DDSCAPS_TEXTURE | DDSCAPS_MIPMAP, 0, 0, 0, 0,
+    )
+    assert len(header) == 128
+    with open(path, "wb") as f:
+        f.write(header)
+        for im in levels:
+            r, g, b, a = im.split()
+            f.write(Image.merge("RGBA", (b, g, r, a)).tobytes())  # BGRA in memory = A8R8G8B8
+
+
+
+class Out:
+    def __init__(self):
+        self.b = bytearray()
+
+    def u8(self, v): self.b += struct.pack("<B", v)
+    def u16(self, v): self.b += struct.pack("<H", v)
+    def u32(self, v): self.b += struct.pack("<I", v)
+    def i32(self, v): self.b += struct.pack("<i", v)
+    def u64(self, v): self.b += struct.pack("<Q", v)
+    def f32(self, *v): self.b += struct.pack("<%df" % len(v), *v)
+    def half(self, v): self.b += struct.pack("<e", v)
+    def sized(self, s):  # SizedString: uint32 length, no terminator
+        data = s.encode("ascii")
+        self.u32(len(data))
+        self.b += data
+    def export(self, s):  # ExportString: byte length including the terminator
+        data = s.encode("ascii") + b"\0"
+        self.u8(len(data))
+        self.b += data
+
+
+IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+AV_FLAGS = 14  # the usual Fallout 4 value for nodes and shapes
+
+# Fallout 4 shader flags
+SF1_SOFT_EFFECT = 1 << 30
+SF1_ZBUFFER_TEST = 1 << 31
+SF2_DOUBLE_SIDED = 1 << 4
+SF2_VERTEX_COLORS = 1 << 5
+
+# Vertex format: half precision position, UV, normal, tangent, colour (24 bytes)
+VF_VERTEX, VF_UV, VF_NORMAL, VF_TANGENT, VF_COLORS = 0x1, 0x2, 0x8, 0x10, 0x20
+VA_TEXCOORD0, VA_NORMAL, VA_BINORMAL, VA_COLOR = 1, 3, 4, 5
+
+
+def vertex_desc():
+    offsets = {VA_TEXCOORD0: 8, VA_NORMAL: 12, VA_BINORMAL: 16, VA_COLOR: 20}
+    size = 24
+    desc = size >> 2
+    for attr, off in offsets.items():
+        desc |= (off >> 2) << (4 * attr + 4)
+    desc |= (VF_VERTEX | VF_UV | VF_NORMAL | VF_TANGENT | VF_COLORS) << 44
+    return desc, size
+
+
+def unorm8(x):
+    return int(round((x + 1.0) / 2.0 * 255.0))
+
+
+def net(o, name_index):
+    """NiObjectNET: name, no extra data, no controller."""
+    o.i32(name_index)
+    o.u32(0)
+    o.i32(-1)
+
+
+def block_node(name_index, children):
+    o = Out()
+    net(o, name_index)
+    o.u32(AV_FLAGS)
+    o.f32(0.0, 0.0, 0.0)
+    o.f32(*IDENTITY)
+    o.f32(1.0)
+    o.i32(-1)  # collision
+    o.u32(len(children))
+    for c in children:
+        o.i32(c)
+    # stream 130: no effects list
+    return bytes(o.b)
+
+
+def block_trishape(name_index, shader, alpha, kind, height, width, halo):
+    o = Out()
+    net(o, name_index)
+    o.u32(AV_FLAGS)
+    o.f32(0.0, 0.0, 0.0)
+    o.f32(*IDENTITY)
+    o.f32(1.0)
+    o.i32(-1)  # collision
+    o.f32(0.0, 0.0, height/2 if kind == "Beam" else 0.0, math.hypot(height/2,width) if kind == "Beam" else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
+    o.i32(-1)  # skin
+    o.i32(shader)
+    o.i32(alpha)
+    desc, vsize = vertex_desc()
+    o.u64(desc)
+    # unit quad in the XZ plane facing +Y; v runs down the card
+    verts = [((-1, 0, 1), (0, 0)), ((1, 0, 1), (1, 0)), ((1, 0, -1), (1, 1)), ((-1, 0, -1), (0, 1))]
+    if kind == "Beam":
+        verts = [((-width,0,height),(0,0)),((width,0,height),(1,0)),((width,0,0),(1,1)),((-width,0,0),(0,1))]
+    elif kind == "Halo":
+        verts = [((-halo,-halo,0),(0,0)),((halo,-halo,0),(1,0)),((halo,halo,0),(1,1)),((-halo,halo,0),(0,1))]
+    tris = [(0, 1, 2), (0, 2, 3)]
+    o.u32(len(tris))
+    o.u16(len(verts))
+    o.u32(vsize * len(verts) + 6 * len(tris))
+    normal, tangent, bitangent = (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0)
+    for (x, y, z), (u, v) in verts:
+        o.half(x); o.half(y); o.half(z); o.half(bitangent[0])
+        o.half(u); o.half(v)
+        o.u8(unorm8(normal[0])); o.u8(unorm8(normal[1])); o.u8(unorm8(normal[2])); o.u8(unorm8(bitangent[1]))
+        o.u8(unorm8(tangent[0])); o.u8(unorm8(tangent[1])); o.u8(unorm8(tangent[2])); o.u8(unorm8(bitangent[2]))
+        o.u8(255); o.u8(255); o.u8(255); o.u8(255)
+    for a, b, c in tris:
+        o.u16(a); o.u16(b); o.u16(c)
+    return bytes(o.b)
+
+
+def block_effect_shader(texture, depth_tested, soft_depth, color, strength):
+    o = Out()
+    net(o, -1)
+    o.u32(SF1_ZBUFFER_TEST if depth_tested else 0)
+    o.u32(SF2_DOUBLE_SIDED | SF2_VERTEX_COLORS)
+    o.f32(0.0, 0.0)  # UV offset
+    o.f32(1.0, 1.0)  # UV scale
+    o.sized("Effects\\LootBeams\\%s.dds" % texture)
+    o.u8(0)  # texture clamp mode: clamp S, clamp T
+    o.u8(0)  # lighting influence: none, the glint makes its own light
+    o.u8(0)  # env map min LOD
+    o.u8(0)  # unused
+    o.f32(1.0, 1.0, 0.0, 0.0)  # falloff start/stop angle, start/stop opacity (unused)
+    o.f32(*color, 1.0)
+    o.f32(strength)
+    o.f32(soft_depth)  # soft falloff depth: fades where the card meets geometry instead of a hard cut
+    o.sized("")  # greyscale
+    o.sized("")  # env map
+    o.sized("")  # normal
+    o.sized("")  # env mask
+    o.f32(1.0)  # env map scale
+    return bytes(o.b)
+
+
+def block_alpha():
+    o = Out()
+    net(o, -1)
+    o.u16(0x100D)  # blend on, src = SRC_ALPHA, dst = ONE (additive)
+    o.u8(0)
+    return bytes(o.b)
+
+
+def build_nif(tier):
+    color,height,width,halo = STYLES[tier]
+    CARDS = [("Beam","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
+    strings = ["LootBeam"] + [c[0] for c in CARDS]
+    blocks = []  # (type, data)
+    children = []
+    for i in range(len(CARDS)):
+        children.append(1 + i * 3)
+    blocks.append(("NiNode", block_node(0, children)))
+    for i, (name, tex, tested, soft) in enumerate(CARDS):
+        base = 1 + i * 3
+        blocks.append(("BSTriShape", block_trishape(1 + i, base + 1, base + 2, name, height, width, halo)))
+        blocks.append(("BSEffectShaderProperty", block_effect_shader(tex, tested, soft, color, 1.2 if name=="Beam" else 0.65)))
+        blocks.append(("NiAlphaProperty", block_alpha()))
+
+    types = []
+    for t, _ in blocks:
+        if t not in types:
+            types.append(t)
+
+    o = Out()
+    o.b += b"Gamebryo File Format, Version 20.2.0.7\n"
+    o.u32(0x14020007)
+    o.u8(1)  # little endian
+    o.u32(12)  # user version
+    o.u32(len(blocks))
+    o.u32(130)  # stream (Fallout 4)
+    o.export("LootBeams")  # author
+    o.export("")  # process script
+    o.export("")  # export script
+    o.export("")  # max filepath (stream 130)
+    o.u16(len(types))
+    for t in types:
+        o.sized(t)
+    for t, _ in blocks:
+        o.u16(types.index(t))
+    for _, d in blocks:
+        o.u32(len(d))
+    o.u32(len(strings))
+    o.u32(max(len(s) for s in strings))
+    for s in strings:
+        o.sized(s)
+    o.u32(0)  # groups
+    for _, d in blocks:
+        o.b += d
+    o.u32(1)  # roots
+    o.i32(0)
+    return bytes(o.b)
+
+
+
+class In:
+    def __init__(self, data):
+        self.d, self.p = data, 0
+
+    def take(self, fmt):
+        v = struct.unpack_from("<" + fmt, self.d, self.p)
+        self.p += struct.calcsize("<" + fmt)
+        return v if len(v) > 1 else v[0]
+
+    def sized(self):
+        n = self.take("I")
+        s = self.d[self.p:self.p + n].decode("ascii")
+        self.p += n
+        return s
+
+    def export(self):
+        n = self.take("B")
+        s = self.d[self.p:self.p + n]
+        self.p += n
+        assert s.endswith(b"\0"), "export string without terminator"
+        return s[:-1].decode("ascii")
+
+
+def check_nif(data):
+    """Parses the file field by field and checks every block ends exactly where its size says."""
+    r = In(data)
+    line_end = data.index(b"\n")
+    assert data[:line_end] == b"Gamebryo File Format, Version 20.2.0.7"
+    r.p = line_end + 1
+    assert r.take("I") == 0x14020007 and r.take("B") == 1 and r.take("I") == 12
+    nblocks = r.take("I")
+    assert r.take("I") == 130
+    for _ in range(4):
+        r.export()
+    types = [r.sized() for _ in range(r.take("H"))]
+    idx = [r.take("H") for _ in range(nblocks)]
+    sizes = [r.take("I") for _ in range(nblocks)]
+    nstr = r.take("I")
+    r.take("I")
+    strings = [r.sized() for _ in range(nstr)]
+    assert r.take("I") == 0
+    report = []
+    for b in range(nblocks):
+        t = types[idx[b]]
+        start = r.p
+        name = r.take("i")
+        assert r.take("I") == 0 and r.take("i") == -1
+        label = strings[name] if name >= 0 else ""
+        if t == "NiNode":
+            r.take("I"); r.take("3f"); r.take("9f"); r.take("f"); r.take("i")
+            kids = [r.take("i") for _ in range(r.take("I"))]
+            assert all(0 < k < nblocks and types[idx[k]] == "BSTriShape" for k in kids)
+            report.append("%d NiNode %r children %s" % (b, label, kids))
+        elif t == "BSTriShape":
+            r.take("I"); r.take("3f"); r.take("9f"); r.take("f"); r.take("i"); r.take("4f")
+            assert r.take("i") == -1
+            shader, alpha = r.take("i"), r.take("i")
+            assert types[idx[shader]] == "BSEffectShaderProperty" and types[idx[alpha]] == "NiAlphaProperty"
+            desc = r.take("Q")
+            ntri, nvert, dsize = r.take("I"), r.take("H"), r.take("I")
+            vsize = (desc & 0xF) * 4
+            assert dsize == vsize * nvert + 6 * ntri
+            uvs = []
+            for _ in range(nvert):
+                x, y, z, _bx = r.take("4e")
+                u, v = r.take("2e")
+                uvs.append((x, y, z, u, v))
+                r.take("8B"); r.take("4B")
+            tris = [r.take("3H") for _ in range(ntri)]
+            assert all(max(t3) < nvert for t3 in tris)
+            report.append("%d BSTriShape %r verts %s tris %s desc %#x" % (b, label, uvs, tris, desc))
+        elif t == "BSEffectShaderProperty":
+            f1, f2 = r.take("I"), r.take("I")
+            r.take("2f"); r.take("2f")
+            tex = r.sized()
+            r.take("4B"); r.take("4f")
+            color, scale, soft = r.take("4f"), r.take("f"), r.take("f")
+            extra = [r.sized() for _ in range(4)]
+            r.take("f")
+            assert not any(extra)
+            assert os.path.isfile(os.path.join(ROOT, "res", "textures", tex.replace("\\", os.sep))), tex
+            report.append("%d BSEffectShaderProperty flags %#x/%#x %s colour %s x%g soft %g" % (b, f1, f2, tex, color, scale, soft))
+        elif t == "NiAlphaProperty":
+            report.append("%d NiAlphaProperty flags %#x threshold %d" % (b, r.take("H"), r.take("B")))
+        else:
+            raise AssertionError("unexpected block " + t)
+        assert r.p - start == sizes[b], "%s: read %d bytes, header says %d" % (t, r.p - start, sizes[b])
+    assert r.take("I") == 1 and r.take("i") == 0
+    assert r.p == len(data), "trailing bytes"
+    return report
+
+
+def texture(name,w,h):
+    im=Image.new("L",(w,h))
+    for y in range(h):
+        for x in range(w):
+            u=2*x/(w-1)-1; v=y/(h-1)
+            if name=="Beam":
+                a=(.82*math.exp(-(u/.13)**2)+.19*math.exp(-(u/.48)**2))*v**.65
+                a*=min(1,(1-abs(u))*8)*min(1,v*12)
+                a*=.90+.10*math.sin(v*42)**2
+            else:
+                r=math.hypot(u,2*v-1)
+                a=math.exp(-r*r*(9 if name=="Mote" else 4))*max(0,1-r)**1.5
+            im.putpixel((x,y),round(255*max(0,min(1,a))))
+    levels=[]
+    while True:
+        white=Image.new("L",im.size,255)
+        levels.append(Image.merge("RGBA",(white,white,white,im)))
+        if im.size==(1,1):break
+        im=im.resize((max(1,im.width//2),max(1,im.height//2)),Image.Resampling.LANCZOS)
+    write_dds(os.path.join(TEX_OUT,name+".dds"),levels)
+def main():
+    os.makedirs(TEX_OUT,exist_ok=True);os.makedirs(NIF_OUT,exist_ok=True)
+    for name,w,h in [("Beam",64,256),("Halo",128,128),("Mote",32,32)]:texture(name,w,h)
+    for i in range(len(STYLES)):
+        data=build_nif(i)
+        check_nif(data)
+        with open(os.path.join(NIF_OUT,f"Tier{i}.nif"),"wb") as out:out.write(data)
+    print("Six beam meshes and three mipmapped DDS textures generated and structurally checked")
+if __name__=="__main__":main()
