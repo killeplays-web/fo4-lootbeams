@@ -147,6 +147,7 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
     if(b.root.get()!=&root||b.parent.get()!=parent||!b.node){
         detach(b);b.node=clone(model(b.tier));if(!b.node)return false;
         b.parent=RE::NiPointer<RE::NiNode>{parent};b.root=RE::NiPointer<RE::NiAVObject>{&root};
+        if(!std::isfinite(root.world.scale)||std::abs(root.world.scale)<.001f){detach(b);return false;}
         auto p=center(root,item);b.centerLocal=root.world.Invert()*p;
         parent->AttachChild(b.node.get(),true);
         if(b.node->parent!=parent){detach(b);return false;}
@@ -158,8 +159,8 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
     b.fade=std::min(target,b.fade+dt*5.f);
     auto right=beamRight({p.x,p.y,p.z},{eye.x,eye.y,eye.z},cameraRight);
     RE::NiTransform want{};
-    want.rotate.entry[0]={right.x,right.y,0,0};
-    want.rotate.entry[1]={right.y,-right.x,0,0};
+    want.rotate.entry[0]={-right.x,right.y,0,0};
+    want.rotate.entry[1]={-right.y,-right.x,0,0};
     want.rotate.entry[2]={0,0,1,0};
     want.translate=p;
     // Scale easing avoids shared shader/material writes between cloned instances.
