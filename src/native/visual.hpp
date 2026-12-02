@@ -1,0 +1,222 @@
+#pragma once
+#include <RE/Fallout.h>
+#include <F4SE/F4SE.h>
+#include "lootbeams/core.hpp"
+#include <array>
+#include <fstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <chrono>
+
+namespace lootbeams::visual {
+using Clock=std::chrono::steady_clock;
+inline unsigned maxBeams=32,maxLights=4,minTier=0;
+inline bool enabled=true, particles=true;
+inline float range=1800.f;
+inline void loadConfig(){
+    maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=true;range=1800.f;
+    std::ifstream f("Data/F4SE/Plugins/LootBeams.ini");
+    for(std::string line;std::getline(f,line);){
+        auto comment=line.find_first_of(";#");if(comment!=std::string::npos)line.resize(comment);
+        auto eq=line.find('=');if(eq==std::string::npos)continue;
+        auto key=line.substr(0,eq),value=line.substr(eq+1);
+        auto trim=[](std::string& s){auto a=s.find_first_not_of(" \t\r");if(a==std::string::npos){s.clear();return;}s=s.substr(a,s.find_last_not_of(" \t\r")-a+1);};
+        trim(key);trim(value);
+        try{
+            size_t end=0;int v=std::stoi(value,&end);if(end!=value.size())continue;
+            if(key=="bEnabled")enabled=v!=0;
+            if(key=="bParticles")particles=v!=0;
+            if(key=="iMaxBeams")maxBeams=std::clamp(v,1,64);
+            if(key=="iMaxLights")maxLights=std::clamp(v,0,4);
+            if(key=="iMinimumRarity")minTier=std::clamp(v,0,4);
+            if(key=="iDistance")range=static_cast<float>(std::clamp(v,300,3000));
+        }catch(const std::exception&){}
+    }
+}
+inline std::array<RE::NiPointer<RE::NiNode>,6> models;
+inline std::array<bool,6> tried{};
+inline RE::NiNode* model(unsigned tier){
+    if(tier>=models.size())return nullptr;
+    if(!tried[tier]){
+        tried[tier]=true;
+        RE::BSModelDB::DBTraits::ArgsType args{};
+        args.lodFadeMult=RE::ENUM_LOD_MULT::kNone;args.loadLevel=0;args.prepareAfterLoad=1;args.performProcess=1;args.loadTextures=1;
+        auto path=std::format("Effects\\LootBeams\\Tier{}.nif",tier);
+        auto err=RE::BSModelDB::Demand(path.c_str(),&models[tier],args);
+        if(err!=RE::BSResource::ErrorCode::kNone||!models[tier]){
+            models[tier].reset();REX::WARN("LootBeams mesh unavailable: {}",path);
+        }
+    }
+    return models[tier].get();
+}
+inline RE::NiPointer<RE::NiNode> clone(RE::NiNode* source){
+    if(!source)return {};
+    RE::NiCloningProcess p{};p.copyType=RE::NiCloningProcess::CopyType::kCopyExact;p.appendChar='$';p.scale={1,1,1};
+    auto made=source->CreateClone(p);if(!made)return {};
+    RE::NiPointer<RE::NiObject> hold{made};source->ProcessClone(p);
+    auto node=made->IsNode();return node?RE::NiPointer<RE::NiNode>{node}:RE::NiPointer<RE::NiNode>{};
+}
+struct Beam {
+    RE::NiPointer<RE::NiNode> parent,node;
+    RE::NiPointer<RE::NiAVObject> root;
+    RE::NiPoint3 centerLocal{};
+    unsigned tier{};
+    float fade=0;
+};
+inline std::unordered_map<Key,Beam> beams;
+inline void updateBounds(RE::NiNode* parent){
+    // Recompute up the ancestry without disabling culling globally.
+    for(unsigned n=0;parent&&n<12;++n,parent=parent->parent)parent->UpdateWorldBound();
+}
+inline void detach(Beam& b){
+    if(b.parent&&b.node&&b.node->parent==b.parent.get()){
+        b.parent->DetachChild(b.node.get());
+        updateBounds(b.parent.get());
+    }
+    b.node.reset();b.parent.reset();b.root.reset();
+}
+struct Light {
+    RE::TESObjectLIGH* base=nullptr;
+    RE::TESObjectREFR* ref=nullptr;
+    Key key=0;unsigned tier=0;
+    RE::TESObjectCELL* cell=nullptr;
+    RE::NiPoint3 pos{};
+};
+inline std::array<Light,4> lights;
+inline void off(Light& l){
+    if(l.ref&&!l.ref->IsDisabled())l.ref->Disable();
+    l.key=0;l.cell=nullptr;
+}
+inline void clear(){
+    for(auto& [k,b]:beams)detach(b);
+    beams.clear();
+    for(auto& l:lights)off(l);
+}
+inline void initLights(){
+    auto d=RE::TESDataHandler::GetSingleton();if(!d)return;
+    constexpr std::array<unsigned,4> bases{0x800,0x803,0x805,0x807};
+    constexpr std::array<unsigned,4> refs{0x802,0x804,0x806,0x808};
+    for(unsigned i=0;i<lights.size();++i){
+        auto& l=lights[i];
+        l.base=d->LookupForm<RE::TESObjectLIGH>(bases[i],"LootBeams.esp");
+        l.ref=d->LookupForm<RE::TESObjectREFR>(refs[i],"LootBeams.esp");
+        if(!l.base||!l.ref||l.ref->GetObjectReference()!=l.base){l={};continue;}
+        // Copy attenuation from a plain vanilla point light, not another pool entry.
+        for(auto src:d->GetFormArray<RE::TESObjectLIGH>()){
+            if(!src||src==l.base||src->GetFormID()>=0x01000000||src->data.radius<100||src->fade<=0||(src->data.flags&(0x400|0x800|0x1000|0x4000|0x10000|0x20000|0x100000)))continue;
+            auto& a=l.base->data;auto& b=src->data;
+            a.fallOffExponent=b.fallOffExponent;a.nearDistance=b.nearDistance;
+            a.attenConstant=b.attenConstant;a.attenScalar=b.attenScalar;a.attenExponent=b.attenExponent;break;
+        }
+    }
+    REX::INFO("LootBeams: {} light slots found",std::count_if(lights.begin(),lights.end(),[](auto& l){return l.ref!=nullptr;}));
+}
+inline unsigned color(Color c){
+    auto b=[](float x){return static_cast<unsigned>(std::lround(unit(x)*255));};
+    return b(c.r)|(b(c.g)<<8)|(b(c.b)<<16);
+}
+inline float distance(RE::NiPoint3 a,RE::NiPoint3 b){return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);}
+inline void setLight(Light& l,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 pos,float fade){
+    if(!l.ref||!l.base||tier>=styles.size())return;
+    auto cell=item.GetParentCell();if(!cell)return;
+    pos.z+=12;
+    // Exact AE address-library ID previously used in sibling Loot Shine.
+    // No renderer memory writes or hard-coded NiLight field offsets.
+    using Move=void(*)(RE::TESObjectREFR*,std::uint32_t*,RE::TESObjectCELL*,RE::TESWorldSpace*,RE::NiPoint3*,RE::NiPoint3*);
+    if(l.key!=key||l.tier!=tier||l.cell!=cell||distance(l.pos,pos)>36.f||l.ref->IsDisabled()){
+        off(l);
+        const auto& s=styles[tier];
+        l.base->data.color=color(s.color);l.base->data.radius=static_cast<unsigned>(s.lightRadius);
+        l.base->fade=s.lightStrength;
+        std::uint32_t target=0;RE::NiPoint3 rot{};
+        static REL::Relocation<Move> move{REL::ID(2254251)};
+        move(l.ref,&target,cell,cell->IsInterior()?nullptr:cell->worldSpace,&pos,&rot);
+        l.ref->Enable(false);l.key=key;l.tier=tier;l.cell=cell;l.pos=pos;
+    }
+    if(l.ref->extraList)if(auto e=l.ref->extraList->GetByType<RE::ExtraLight>())e->lightdata.wantDimmer=unit(fade);
+}
+inline RE::NiPoint3 center(RE::NiAVObject& root,RE::TESObjectREFR& item){
+    auto p=root.worldBound.center;float r=root.worldBound.fRadius;
+    if(!std::isfinite(r)||r<=0||r>2000||!finite({p.x,p.y,p.z}))p=item.GetPosition();
+    return p;
+}
+inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoint3 eye,Vec3 cameraRight,float dt,float phase,float d){
+    auto parent=root.parent;
+    if(!parent||!std::isfinite(parent->world.scale)||std::abs(parent->world.scale)<.001f)return false;
+    if(b.root.get()!=&root||b.parent.get()!=parent||!b.node){
+        detach(b);b.node=clone(model(b.tier));if(!b.node)return false;
+        b.parent=RE::NiPointer<RE::NiNode>{parent};b.root=RE::NiPointer<RE::NiAVObject>{&root};
+        auto p=center(root,item);b.centerLocal=root.world.Invert()*p;
+        parent->AttachChild(b.node.get(),true);
+        if(b.node->parent!=parent){detach(b);return false;}
+    }
+    auto p=root.world*b.centerLocal;
+    if(!finite({p.x,p.y,p.z}))return false;
+    p.z+=4.f;
+    float target=distanceFade(d,range*.76f,range);
+    b.fade=std::min(target,b.fade+dt*5.f);
+    auto right=beamRight({p.x,p.y,p.z},{eye.x,eye.y,eye.z},cameraRight);
+    RE::NiTransform want{};
+    want.rotate.entry[0]={right.x,right.y,0,0};
+    want.rotate.entry[1]={right.y,-right.x,0,0};
+    want.rotate.entry[2]={0,0,1,0};
+    want.translate=p;
+    // Scale easing avoids shared shader/material writes between cloned instances.
+    want.scale=std::max(.025f,b.fade)*(1.f+.015f*std::sin(phase*2.f));
+    b.node->local=parent->world.Invert()*want;
+    unsigned i=0;
+    for(auto& child:b.node->children){
+        if(!child)continue;
+        if(i>=2){
+            child->SetAppCulled(!particles);
+            float t=std::fmod(phase*.38f+float(i)*.31f,1.f);
+            child->local.translate={std::sin(phase*1.7f+i)*4.f,0.f,10.f+t*styles[b.tier].height*.84f};
+            child->local.scale=std::max(.05f,std::sin(t*3.14159265f));
+        }
+        ++i;
+    }
+    RE::NiUpdateData update{};b.node->Update(update);updateBounds(parent);
+    return true;
+}
+template<class Snapshot>
+void tick(const std::vector<Snapshot>& snaps,float dt){
+    if(!enabled){if(!beams.empty()||std::any_of(lights.begin(),lights.end(),[](auto& l){return l.key!=0;}))clear();return;}
+    auto camera=RE::Main::WorldRootCamera();if(!camera){clear();return;}
+    auto eye=camera->world.translate;
+    auto& matrix=camera->world.rotate.entry;
+    Vec3 cr{matrix[0][0],matrix[1][0],matrix[2][0]};
+    static float phase=0;phase=std::fmod(phase+dt,1000.f);
+    std::unordered_set<Key> keep;
+    struct Live {Key key;unsigned tier;RE::NiPointer<RE::TESObjectREFR> ref;RE::NiPoint3 p;float fade;};
+    std::vector<Live> live;std::vector<Candidate> candidates;
+    for(auto& s:snaps){
+        if(keep.size()>=maxBeams)break;
+        unsigned tier=static_cast<unsigned>(s.rating.tier);if(tier<minTier||tier>=styles.size())continue;
+        auto ref=s.handle.get();
+        if(!ref||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell())continue;
+        auto root=ref->Get3D();if(!root||!root->parent)continue;
+        auto p=center(*root,*ref);float d=distance(p,eye);
+        if(!std::isfinite(d)||d>=range)continue;
+        auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
+        if(!place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d))continue;
+        keep.insert(s.candidate.key);
+        bool lit=std::any_of(lights.begin(),lights.end(),[&](auto& l){return l.key==s.candidate.key;});
+        candidates.push_back({s.candidate.key,s.rating.tier,d,lit});
+        auto bp=root->world*b.centerLocal;
+        live.push_back({s.candidate.key,tier,ref,bp,b.fade});
+    }
+    for(auto it=beams.begin();it!=beams.end();){
+        if(!keep.contains(it->first)){detach(it->second);it=beams.erase(it);}else ++it;
+    }
+    auto keys=select(candidates,maxLights,std::min(range,850.f),true);
+    for(auto& l:lights)if(l.key&&std::find(keys.begin(),keys.end(),l.key)==keys.end())off(l);
+    for(auto key:keys){
+        auto item=std::find_if(live.begin(),live.end(),[&](auto& v){return v.key==key;});
+        if(item==live.end())continue;
+        auto slot=std::find_if(lights.begin(),lights.end(),[&](auto& l){return l.key==key;});
+        if(slot==lights.end())slot=std::find_if(lights.begin(),lights.end(),[](auto& l){return !l.key&&l.ref;});
+        if(slot!=lights.end())setLight(*slot,key,item->tier,*item->ref,item->p,item->fade);
+    }
+}
+}

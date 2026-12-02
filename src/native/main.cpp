@@ -3,6 +3,7 @@
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "death_drop.hpp"
+#include "visual.hpp"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -14,7 +15,7 @@ using namespace std::chrono_literals;
 std::atomic_bool active{false}, queued{false}, started{false};
 Calibration calibration;
 std::unordered_set<Key> reported;
-constexpr float radius=1800.f;
+float radius=1800.f;
 constexpr auto runtime=REL::Version{1,11,240,0};
 struct Snapshot { RE::ObjectRefHandle handle; Candidate candidate; Rating rating; Vec3 position; };
 std::vector<Snapshot> snapshot; // main-thread only, no owning scene pointers
@@ -121,11 +122,23 @@ void scan(){
 }
 void loop(){
     for(;;){
-        std::this_thread::sleep_for(500ms);
+        std::this_thread::sleep_for(16ms);
         if(!active.load()||queued.exchange(true))continue;
         auto tasks=F4SE::GetTaskInterface();
         if(!tasks){queued=false;continue;}
-        tasks->AddTask([]{struct Reset{~Reset(){queued=false;}} reset;scan();});
+        tasks->AddTask([]{
+            struct Reset{~Reset(){queued=false;}} reset;
+            if(!active.load())return;
+            using Clock=std::chrono::steady_clock;
+            static auto last=Clock::now(),lastScan=last-1s;
+            auto now=Clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;
+            auto ui=RE::UI::GetSingleton();auto player=RE::PlayerCharacter::GetSingleton();
+            if(!ui||!player||!player->GetParentCell()||ui->menuMode>0||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
+                visual::clear();snapshot.clear();lastScan=now-1s;return;
+            }
+            if(now-lastScan>=400ms){scan();lastScan=now;}
+            visual::tick(snapshot,dt);
+        });
     }
 }
 void message(F4SE::MessagingInterface::Message* m){
@@ -133,13 +146,14 @@ void message(F4SE::MessagingInterface::Message* m){
     case F4SE::MessagingInterface::kGameDataReady:
         calibrate();
         deathdrop::registerSink();
+        visual::initLights();
         if(!started.exchange(true))std::thread(loop).detach();
         break;
     case F4SE::MessagingInterface::kPreLoadGame:
-        active=false;deathdrop::clear();snapshot.clear();reported.clear();break;
+        active=false;visual::clear();deathdrop::clear();snapshot.clear();reported.clear();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        snapshot.clear();reported.clear();deathdrop::begin();active=true;break;
+        visual::clear();visual::loadConfig();radius=visual::range;snapshot.clear();reported.clear();deathdrop::begin();active=true;break;
     default:break;
     }
 }
@@ -150,6 +164,6 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se){
     auto messaging=F4SE::GetMessagingInterface();
     if(!messaging||!F4SE::GetTaskInterface())return false;
     if(!messaging->RegisterListener(message))return false;
-    REX::INFO("LootBeams native diagnostic scanner; rendering disabled");
+    REX::INFO("LootBeams native runtime initialized");
     return true;
 }
