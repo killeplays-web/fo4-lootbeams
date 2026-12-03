@@ -15,6 +15,8 @@ using namespace std::chrono_literals;
 std::atomic_bool active{false}, queued{false}, started{false};
 Calibration calibration;
 std::unordered_set<Key> reported;
+std::unordered_map<Key,RE::ObjectRefHandle> recentDrops;
+std::unordered_map<Key,std::chrono::steady_clock::time_point> dropExpiry;
 float radius=1800.f;
 constexpr auto runtime=REL::Version{1,11,240,0};
 struct Snapshot { RE::ObjectRefHandle handle; Candidate candidate; Rating rating; Vec3 position; };
@@ -78,7 +80,7 @@ void scan(){
     deathdrop::tick();
     auto at=player->GetPosition();
     std::vector<Snapshot> found;
-    tes->ForEachReferenceInRange(at,radius,[&](RE::TESObjectREFR* ref){
+    auto inspect=[&](RE::TESObjectREFR* ref){
         using Result=RE::BSContainer::ForEachResult;
         if(!ref||ref==player||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
         auto obj=ref->GetObjectReference();
@@ -98,12 +100,23 @@ void scan(){
         auto s=stats(*d);
         auto m=calibration.evaluate(category(*w,*d),s,hasInstance?improvement(stats(w->weaponData),s):std::nullopt,legendary(extra));
         auto r=rate(m);
-        auto p=ref->GetPosition();float dist=length({p.x-at.x,p.y-at.y,p.z-at.z});
+        auto p=visual::center(*ref->Get3D(),*ref);float dist=length({p.x-at.x,p.y-at.y,p.z-at.z});
         if(!std::isfinite(dist)||dist>=radius)return Result::kContinue;
         Key id=h.get_handle();if(!id)return Result::kContinue;
         found.push_back({h,{id,r.tier,dist,false},r,{p.x,p.y,p.z}});
         return Result::kContinue;
-    });
+    };
+    // The range helper prefilters on the reference position, which can lag
+    // physics. Inspect loaded references using their actual 3D world position.
+    tes->ForEachReference(inspect);
+    auto nowTime=std::chrono::steady_clock::now();
+    for(auto h:deathdrop::droppedHandles){auto k=h.get_handle();recentDrops[k]=h;dropExpiry[k]=nowTime+30s;}
+    deathdrop::droppedHandles.clear();
+    for(auto it=recentDrops.begin();it!=recentDrops.end();){
+        if(dropExpiry[it->first]<nowTime){dropExpiry.erase(it->first);it=recentDrops.erase(it);continue;}
+        if(auto ref=it->second.get())inspect(ref.get());
+        ++it;
+    }
     // Keep bounded nearest set; sort once, avoid a quadratic lookup.
     std::sort(found.begin(),found.end(),[](auto& a,auto& b){
         float pa=.90f*(1-a.candidate.distance/radius)+.10f*static_cast<unsigned>(a.candidate.tier)/5.f;
@@ -119,6 +132,8 @@ void scan(){
         if(snapshot.size()==64)break;
     }
     reported=std::move(now);
+    static auto lastLog=std::chrono::steady_clock::time_point{};
+    if(visual::debugLog&&nowTime-lastLog>10s){lastLog=nowTime;REX::INFO("Scan summary: {} candidates, {} selected, nearest {:.0f}, {} tracked drops",found.size(),snapshot.size(),snapshot.empty()?-1.f:snapshot.front().candidate.distance,recentDrops.size());}
 }
 void loop(){
     for(;;){
@@ -136,7 +151,7 @@ void loop(){
             if(!ui||!player||!player->GetParentCell()||ui->menuMode>0||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
                 visual::clear();snapshot.clear();lastScan=now-1s;return;
             }
-            if(now-lastScan>=400ms){scan();lastScan=now;}
+            if(now-lastScan>=750ms){scan();lastScan=now;}
             visual::tick(snapshot,dt);
         });
     }
@@ -150,10 +165,10 @@ void message(F4SE::MessagingInterface::Message* m){
         if(!started.exchange(true))std::thread(loop).detach();
         break;
     case F4SE::MessagingInterface::kPreLoadGame:
-        active=false;visual::clear();deathdrop::clear();snapshot.clear();reported.clear();break;
+        active=false;visual::clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        visual::clear();visual::loadConfig();radius=visual::range;snapshot.clear();reported.clear();deathdrop::begin();active=true;break;
+        visual::clear();visual::loadConfig();radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin();active=true;break;
     default:break;
     }
 }

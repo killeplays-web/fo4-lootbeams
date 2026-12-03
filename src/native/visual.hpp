@@ -13,6 +13,7 @@ namespace lootbeams::visual {
 using Clock=std::chrono::steady_clock;
 inline unsigned maxBeams=32,maxLights=4,minTier=0;
 inline bool enabled=true, particles=true;
+inline bool debugLog=true;
 inline float range=1800.f;
 inline void loadConfig(){
     maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=true;range=1800.f;
@@ -27,6 +28,7 @@ inline void loadConfig(){
             size_t end=0;int v=std::stoi(value,&end);if(end!=value.size())continue;
             if(key=="bEnabled")enabled=v!=0;
             if(key=="bParticles")particles=v!=0;
+            if(key=="bDebugLog")debugLog=v!=0;
             if(key=="iMaxBeams")maxBeams=std::clamp(v,1,64);
             if(key=="iMaxLights")maxLights=std::clamp(v,0,4);
             if(key=="iMinimumRarity")minTier=std::clamp(v,0,4);
@@ -35,6 +37,8 @@ inline void loadConfig(){
     }
 }
 inline std::array<RE::NiPointer<RE::NiNode>,6> models;
+inline unsigned attachLogs=0, failureLogs=0, lightLogs=0;
+
 inline std::array<bool,6> tried{};
 inline RE::NiNode* model(unsigned tier){
     if(tier>=models.size())return nullptr;
@@ -46,6 +50,19 @@ inline RE::NiNode* model(unsigned tier){
         auto err=RE::BSModelDB::Demand(path.c_str(),&models[tier],args);
         if(err!=RE::BSResource::ErrorCode::kNone||!models[tier]){
             models[tier].reset();REX::WARN("LootBeams mesh unavailable: {}",path);
+        }else{
+            unsigned geo=0,effects=0;
+            for(auto& child:models[tier]->children){
+                if(!child)continue;
+                if(auto g=child->IsGeometry()){
+                    ++geo;
+                    for(auto& property:g->properties){
+                        auto shader=netimmerse_cast<RE::BSShaderProperty*>(property.get());
+                        if(shader&&shader->material&&shader->material->GetType()==RE::BSShaderMaterial::Type::kEffect)++effects;
+                    }
+                }
+            }
+            REX::INFO("Beam model tier {}: {} geometry, {} effect materials, radius {:.1f}",tier,geo,effects,models[tier]->worldBound.fRadius);
         }
     }
     return models[tier].get();
@@ -66,8 +83,26 @@ struct Beam {
 };
 inline std::unordered_map<Key,Beam> beams;
 inline void updateBounds(RE::NiNode* parent){
-    // Recompute up the ancestry without disabling culling globally.
-    for(unsigned n=0;parent&&n<12;++n,parent=parent->parent)parent->UpdateWorldBound();
+    // Only the owned subtree is explicitly updated. The engine's upward
+    // update propagates changes; never recalculate unrelated world branches.
+    if(parent)parent->UpdateWorldBound();
+}
+inline RE::NiPointer<RE::NiNode> anchor;
+inline RE::NiNode* worldAnchor(){
+    auto world=RE::Main::GetWorldRootNode();
+    if(!world)return nullptr;
+    if(anchor&&anchor->parent==world)return anchor.get();
+    if(anchor)return nullptr; // tick clears old tree before rebuilding
+    anchor=RE::NiPointer<RE::NiNode>{new RE::NiNode(64)};
+    anchor->local.rotate.entry[0]={1,0,0,0};
+    anchor->local.rotate.entry[1]={0,1,0,0};
+    anchor->local.rotate.entry[2]={0,0,1,0};
+    anchor->local.translate={0,0,0};anchor->local.scale=1;
+    world->AttachChild(anchor.get(),true);
+    if(anchor->parent!=world){anchor.reset();return nullptr;}
+    RE::NiUpdateData u{};anchor->Update(u);
+    REX::INFO("LootBeams independent world anchor attached");
+    return anchor.get();
 }
 inline void detach(Beam& b){
     if(b.parent&&b.node&&b.node->parent==b.parent.get()){
@@ -91,6 +126,8 @@ inline void off(Light& l){
 inline void clear(){
     for(auto& [k,b]:beams)detach(b);
     beams.clear();
+    if(anchor&&anchor->parent)anchor->parent->DetachChild(anchor.get());
+    anchor.reset();
     for(auto& l:lights)off(l);
 }
 inline void initLights(){
@@ -133,24 +170,29 @@ inline void setLight(Light& l,Key key,unsigned tier,RE::TESObjectREFR& item,RE::
         static REL::Relocation<Move> move{REL::ID(2254251)};
         move(l.ref,&target,cell,cell->IsInterior()?nullptr:cell->worldSpace,&pos,&rot);
         l.ref->Enable(false);l.key=key;l.tier=tier;l.cell=cell;l.pos=pos;
+        if(debugLog&&lightLogs++<40)REX::INFO("Light slot {:08X} -> handle {:08X} tier {} at ({:.1f},{:.1f},{:.1f})",l.ref->GetFormID(),key,tier,pos.x,pos.y,pos.z);
     }
     if(l.ref->extraList)if(auto e=l.ref->extraList->GetByType<RE::ExtraLight>())e->lightdata.wantDimmer=unit(fade);
 }
 inline RE::NiPoint3 center(RE::NiAVObject& root,RE::TESObjectREFR& item){
     auto p=root.worldBound.center;float r=root.worldBound.fRadius;
-    if(!std::isfinite(r)||r<=0||r>2000||!finite({p.x,p.y,p.z}))p=item.GetPosition();
+    auto rootPos=root.world.translate;
+    if(!finite({rootPos.x,rootPos.y,rootPos.z}))rootPos=item.GetPosition();
+    if(!std::isfinite(r)||r<=0||r>256||!finite({p.x,p.y,p.z})||distance(p,rootPos)>256.f)p=rootPos;
     return p;
 }
 inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoint3 eye,Vec3 cameraRight,float dt,float phase,float d){
-    auto parent=root.parent;
+    auto parent=worldAnchor();
     if(!parent||!std::isfinite(parent->world.scale)||std::abs(parent->world.scale)<.001f)return false;
     if(b.root.get()!=&root||b.parent.get()!=parent||!b.node){
-        detach(b);b.node=clone(model(b.tier));if(!b.node)return false;
+        detach(b);b.node=clone(model(b.tier));if(!b.node){if(failureLogs++<20)REX::WARN("Beam clone failed tier {}",b.tier);return false;}
         b.parent=RE::NiPointer<RE::NiNode>{parent};b.root=RE::NiPointer<RE::NiAVObject>{&root};
         if(!std::isfinite(root.world.scale)||std::abs(root.world.scale)<.001f){detach(b);return false;}
         auto p=center(root,item);b.centerLocal=root.world.Invert()*p;
         parent->AttachChild(b.node.get(),true);
-        if(b.node->parent!=parent){detach(b);return false;}
+        if(b.node->parent!=parent){if(failureLogs++<20)REX::WARN("Beam attach failed");detach(b);return false;}
+        b.node->CullNode(false);
+        if(debugLog&&attachLogs++<40)REX::INFO("Attached beam for {:08X} tier {} root world ({:.1f},{:.1f},{:.1f}) ref ({:.1f},{:.1f},{:.1f})",item.GetFormID(),b.tier,p.x,p.y,p.z,item.GetPosition().x,item.GetPosition().y,item.GetPosition().z);
     }
     auto p=root.world*b.centerLocal;
     if(!finite({p.x,p.y,p.z}))return false;
@@ -159,17 +201,17 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
     b.fade=std::min(target,b.fade+dt*5.f);
     auto right=beamRight({p.x,p.y,p.z},{eye.x,eye.y,eye.z},cameraRight);
     RE::NiTransform want{};
-    want.rotate.entry[0]={-right.x,right.y,0,0};
-    want.rotate.entry[1]={-right.y,-right.x,0,0};
+    want.rotate.entry[0]={right.x,-right.y,0,0};
+    want.rotate.entry[1]={right.y,right.x,0,0};
     want.rotate.entry[2]={0,0,1,0};
     want.translate=p;
     // Scale easing avoids shared shader/material writes between cloned instances.
-    want.scale=std::max(.025f,b.fade)*(1.f+.015f*std::sin(phase*2.f));
+    want.scale=std::max(.45f,b.fade)*(1.f+.015f*std::sin(phase*2.f));
     b.node->local=parent->world.Invert()*want;
     unsigned i=0;
     for(auto& child:b.node->children){
         if(!child)continue;
-        if(i>=2){
+        if(i>=3){
             child->SetAppCulled(!particles);
             float t=std::fmod(phase*.38f+float(i)*.31f,1.f);
             child->local.translate={std::sin(phase*1.7f+i)*4.f,0.f,10.f+t*styles[b.tier].height*.84f};
@@ -177,13 +219,15 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
         }
         ++i;
     }
-    RE::NiUpdateData update{};b.node->Update(update);updateBounds(parent);
+    RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();b.node->Update(update);updateBounds(parent);
+    if(debugLog&&b.fade<.09f&&attachLogs<40&&failureLogs++<20)REX::INFO("Beam bounds radius {:.1f}, world ({:.1f},{:.1f},{:.1f}), scale {:.2f}, camera distance {:.1f}, culled {}",b.node->worldBound.fRadius,b.node->world.translate.x,b.node->world.translate.y,b.node->world.translate.z,b.node->world.scale,d,b.node->GetAppCulled());
     return true;
 }
 template<class Snapshot>
 void tick(const std::vector<Snapshot>& snaps,float dt){
     if(!enabled){if(!beams.empty()||std::any_of(lights.begin(),lights.end(),[](auto& l){return l.key!=0;}))clear();return;}
-    auto camera=RE::Main::WorldRootCamera();if(!camera){clear();return;}
+    auto camera=RE::Main::WorldRootCamera();auto world=RE::Main::GetWorldRootNode();if(!camera||!world){clear();return;}
+    if(anchor&&anchor->parent!=world)clear();
     auto eye=camera->world.translate;
     auto& matrix=camera->world.rotate.entry;
     Vec3 cr{matrix[0][0],matrix[1][0],matrix[2][0]};
@@ -196,7 +240,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         unsigned tier=static_cast<unsigned>(s.rating.tier);if(tier<minTier||tier>=styles.size())continue;
         auto ref=s.handle.get();
         if(!ref||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell())continue;
-        auto root=ref->Get3D();if(!root||!root->parent)continue;
+        auto root=ref->Get3D();if(!root)continue;
         auto p=center(*root,*ref);float d=distance(p,eye);
         if(!std::isfinite(d)||d>=range)continue;
         auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}

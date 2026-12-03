@@ -20,10 +20,11 @@ inline std::atomic_uint64_t epoch{0};
 struct Entry { RE::ObjectRefHandle handle; Clock::time_point due; Clock::time_point expires; };
 inline std::unordered_map<std::uint32_t,Clock::time_point> dying;
 inline std::unordered_map<std::uint32_t,Entry> pending;
+inline std::vector<RE::ObjectRefHandle> droppedHandles;
 inline std::unordered_map<std::uint32_t,Clock::time_point> processed;
 // All maps and inventory operations belong to the F4SE main task thread.
 inline void clear(){
-    session=false; ++epoch; dying.clear();pending.clear();processed.clear();
+    session=false; ++epoch; dying.clear();pending.clear();processed.clear();droppedHandles.clear();
 }
 inline void loadConfig(){
     bool on=false;
@@ -91,6 +92,7 @@ inline void drop(RE::Actor& actor){
             break; // never spawn a replacement or retry an uncertain result
         }
         ++dropped;
+        if(droppedHandles.size()<128)droppedHandles.push_back(result);
         REX::INFO("Death drop {:08X}: original stack {} x{}, new handle {:08X}",c->base->GetFormID(),c->index,c->count,result.get_handle());
     }
     if(dropped)REX::INFO("Death drop: {} weapon stacks from {:08X}",dropped,actor.GetFormID());

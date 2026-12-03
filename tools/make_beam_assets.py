@@ -108,7 +108,7 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     o.f32(*IDENTITY)
     o.f32(1.0)
     o.i32(-1)  # collision
-    o.f32(0.0, 0.0, height/2 if kind == "Beam" else 0.0, math.hypot(height/2,width) if kind == "Beam" else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
+    o.f32(0.0, 0.0, height/2 if kind in ("Beam","Cross") else 0.0, math.hypot(height/2,width) if kind in ("Beam","Cross") else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
     o.i32(-1)  # skin
     o.i32(shader)
     o.i32(alpha)
@@ -118,6 +118,8 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     verts = [((-1, 0, 1), (0, 0)), ((1, 0, 1), (1, 0)), ((1, 0, -1), (1, 1)), ((-1, 0, -1), (0, 1))]
     if kind == "Beam":
         verts = [((-width,0,height),(0,0)),((width,0,height),(1,0)),((width,0,0),(1,1)),((-width,0,0),(0,1))]
+    elif kind == "Cross":
+        verts = [((0,-width,height),(0,0)),((0,width,height),(1,0)),((0,width,0),(1,1)),((0,-width,0),(0,1))]
     elif kind == "Halo":
         verts = [((-halo,-halo,0),(0,0)),((halo,-halo,0),(1,0)),((halo,halo,0),(1,1)),((-halo,halo,0),(0,1))]
     tris = [(0, 1, 2), (0, 2, 3)]
@@ -139,7 +141,7 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
 def block_effect_shader(texture, depth_tested, soft_depth, color, strength):
     o = Out()
     net(o, -1)
-    o.u32(SF1_ZBUFFER_TEST if depth_tested else 0)
+    o.u32((SF1_ZBUFFER_TEST | (1 << 3)) if depth_tested else (1 << 3))
     o.u32(SF2_DOUBLE_SIDED | SF2_VERTEX_COLORS)
     o.f32(0.0, 0.0)  # UV offset
     o.f32(1.0, 1.0)  # UV scale
@@ -170,7 +172,7 @@ def block_alpha():
 
 def build_nif(tier):
     color,height,width,halo = STYLES[tier]
-    CARDS = [("Beam","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
+    CARDS = [("Beam","Beam",True,0.0),("Cross","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
     strings = ["LootBeam"] + [c[0] for c in CARDS]
     blocks = []  # (type, data)
     children = []
@@ -180,7 +182,7 @@ def build_nif(tier):
     for i, (name, tex, tested, soft) in enumerate(CARDS):
         base = 1 + i * 3
         blocks.append(("BSTriShape", block_trishape(1 + i, base + 1, base + 2, name, height, width, halo)))
-        blocks.append(("BSEffectShaderProperty", block_effect_shader(tex, tested, soft, color, 1.2 if name=="Beam" else 0.65)))
+        blocks.append(("BSEffectShaderProperty", block_effect_shader(tex, tested, soft, color, 2.0 if name=="Beam" else 0.85 if name=="Cross" else 1.0)))
         blocks.append(("NiAlphaProperty", block_alpha()))
 
     types = []
@@ -317,7 +319,7 @@ def texture(name,w,h):
         for x in range(w):
             u=2*x/(w-1)-1; v=y/(h-1)
             if name=="Beam":
-                a=(.82*math.exp(-(u/.13)**2)+.19*math.exp(-(u/.48)**2))*v**.65
+                a=(.94*math.exp(-(u/.22)**2)+.35*math.exp(-(u/.60)**2))*v**.65
                 a*=min(1,(1-abs(u))*8)*min(1,v*12)
                 a*=.90+.10*math.sin(v*42)**2
             else:
