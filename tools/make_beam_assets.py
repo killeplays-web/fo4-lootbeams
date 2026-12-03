@@ -109,7 +109,7 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     o.f32(*IDENTITY)
     o.f32(1.0)
     o.i32(-1)  # collision
-    o.f32(0.0, 0.0, height/2 if kind in ("Beam","Cross") else 0.0, math.hypot(height/2,width) if kind in ("Beam","Cross") else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
+    o.f32(0.0, 0.0, height/2 if kind in ("Beam","Cross","Diagonal0","Diagonal1") else 0.0, math.hypot(height/2,width) if kind in ("Beam","Cross") else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
     o.i32(-1)  # skin
     o.i32(shader)
     o.i32(alpha)
@@ -121,6 +121,9 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
         verts = [((-width,0,height),(0,0)),((width,0,height),(1,0)),((width,0,0),(1,1)),((-width,0,0),(0,1))]
     elif kind == "Cross":
         verts = [((0,-width,height),(0,0)),((0,width,height),(1,0)),((0,width,0),(1,1)),((0,-width,0),(0,1))]
+    elif kind.startswith("Diagonal"):
+        x=width/math.sqrt(2); y=x if kind=="Diagonal0" else -x
+        verts=[((-x,-y,height),(0,0)),((x,y,height),(1,0)),((x,y,0),(1,1)),((-x,-y,0),(0,1))]
     elif kind == "Halo":
         verts = [((-halo,-halo,0),(0,0)),((halo,-halo,0),(1,0)),((halo,halo,0),(1,1)),((-halo,halo,0),(0,1))]
     tris = [(0, 1, 2), (0, 2, 3)]
@@ -129,6 +132,9 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     o.u32(vsize * len(verts) + 6 * len(tris))
     normal, tangent, bitangent = (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0)
     if kind=="Cross": normal,tangent=(-1.,0.,0.),(0.,1.,0.)
+    if kind.startswith("Diagonal"):
+        sign=1 if kind=="Diagonal0" else -1; q=1/math.sqrt(2)
+        normal,tangent=(-sign*q,q,0.),(q,sign*q,0.)
     if kind=="Halo": normal,tangent,bitangent=(0.,0.,1.),(1.,0.,0.),(0.,1.,0.)
     for (x, y, z), (u, v) in verts:
         o.half(x); o.half(y); o.half(z); o.half(bitangent[0])
@@ -173,9 +179,10 @@ def block_alpha():
     return bytes(o.b)
 
 
-def build_nif(tier):
+def build_nif(tier,placed=False):
     color,height,width,halo = STYLES[tier]
     CARDS = [("Beam","Beam",True,0.0),("Cross","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
+    if placed: CARDS = CARDS[:3]+[("Diagonal0","Beam",True,0.0),("Diagonal1","Beam",True,0.0)]
     strings = ["LootBeam"] + [c[0] for c in CARDS]
     material_indices = []
     for name,tex,_,_ in CARDS:
@@ -187,7 +194,7 @@ def build_nif(tier):
     children = []
     for i in range(len(CARDS)):
         children.append(1 + i * 3)
-    blocks.append(("NiNode", block_node(0, children)))
+    blocks.append(("BSFadeNode" if placed else "NiNode", block_node(0, children)))
     for i, (name, tex, tested, soft) in enumerate(CARDS):
         base = 1 + i * 3
         blocks.append(("BSTriShape", block_trishape(1 + i, base + 1, base + 2, name, height, width, halo)))
@@ -278,7 +285,7 @@ def check_nif(data):
         name = r.take("i")
         assert r.take("I") == 0 and r.take("i") == -1
         label = strings[name] if name >= 0 else ""
-        if t == "NiNode":
+        if t in ("NiNode","BSFadeNode"):
             r.take("I"); r.take("3f"); r.take("9f"); r.take("f"); r.take("i")
             kids = [r.take("i") for _ in range(r.take("I"))]
             assert all(0 < k < nblocks and types[idx[k]] == "BSTriShape" for k in kids)
@@ -388,5 +395,7 @@ def main():
         data=build_nif(i)
         check_nif(data)
         with open(os.path.join(NIF_OUT,f"Tier{i}.nif"),"wb") as out:out.write(data)
+        data=build_nif(i,placed=True);check_nif(data)
+        with open(os.path.join(NIF_OUT,f"PlacedTier{i}.nif"),"wb") as out:out.write(data)
     print("Six meshes, three DDS textures and 24 BGEMs generated and structurally checked")
 if __name__=="__main__":main()

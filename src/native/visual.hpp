@@ -15,6 +15,7 @@ inline unsigned maxBeams=32,maxLights=4,minTier=0;
 inline bool enabled=true, particles=true;
 inline bool debugLog=true;
 inline bool worldRootBackend=false;
+inline bool placedBackend=true;
 inline float range=1800.f;
 inline void loadConfig(){
     maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=true;range=1800.f;
@@ -31,6 +32,7 @@ inline void loadConfig(){
             if(key=="bParticles")particles=v!=0;
             if(key=="bDebugLog")debugLog=v!=0;
             if(key=="bWorldRootBackend")worldRootBackend=v!=0;
+            if(key=="bNativeBeamRefs")placedBackend=v!=0;
             if(key=="iMaxBeams")maxBeams=std::clamp(v,1,64);
             if(key=="iMaxLights")maxLights=std::clamp(v,0,4);
             if(key=="iMinimumRarity")minTier=std::clamp(v,0,4);
@@ -133,12 +135,71 @@ inline void off(Light& l){
     if(l.ref&&!l.ref->IsDisabled())l.ref->Disable();
     l.key=0;l.cell=nullptr;
 }
+
+// Native engine-managed render objects. The original light IDs are unchanged.
+// New movable static bases 809..80E, persistent refs 810..83F, no collisions.
+struct Placed {
+    RE::TESObjectREFR* ref=nullptr;
+    Key key=0;
+    RE::TESObjectCELL* cell=nullptr;
+    RE::NiPoint3 pos{};
+    Clock::time_point last{};
+    bool seen3D=false;
+};
+inline std::array<std::array<Placed,8>,6> placed;
+inline unsigned placedLogs=0;
+inline void offPlaced(Placed& b){
+    if(b.ref&&!b.ref->IsDisabled())b.ref->Disable();
+    b.key=0;b.cell=nullptr;b.seen3D=false;b.last={};
+}
+inline void initPlaced(){
+    auto data=RE::TESDataHandler::GetSingleton();if(!data)return;
+    unsigned count=0;
+    for(unsigned tier=0;tier<placed.size();++tier){
+        auto base=data->LookupForm<RE::TESForm>(0x809+tier,"LootBeams.esp");
+        for(unsigned i=0;i<placed[tier].size();++i){
+            auto ref=data->LookupForm<RE::TESObjectREFR>(0x810+tier*8+i,"LootBeams.esp");
+            if(ref&&base&&ref->GetObjectReference()==base){placed[tier][i].ref=ref;++count;}
+        }
+    }
+    REX::INFO("Native beam pool: {} / 48 references (requires updated ESP)",count);
+}
+inline bool updatePlaced(Placed& b,Key key,RE::TESObjectREFR& item,RE::NiPoint3 p){
+    auto cell=item.GetParentCell();if(!b.ref||!cell)return false;
+    p.z+=6;
+    auto now=Clock::now();
+    const bool changed=b.key!=key||b.cell!=cell||b.ref->IsDisabled();
+    auto delta=b.pos-p;
+    float moved=std::hypot(delta.x,delta.y,delta.z);
+    if(changed || (moved>5.f&&now-b.last>std::chrono::milliseconds(250))){
+        using Move=void(*)(RE::TESObjectREFR*,std::uint32_t*,RE::TESObjectCELL*,RE::TESWorldSpace*,RE::NiPoint3*,RE::NiPoint3*);
+        static REL::Relocation<Move> move{REL::ID(2254251)};
+        if(changed)offPlaced(b);
+        std::uint32_t target=0;RE::NiPoint3 rot{};
+        move(b.ref,&target,cell,cell->IsInterior()?nullptr:cell->worldSpace,&p,&rot);
+        if(changed)b.ref->Enable(false);
+        b.key=key;b.cell=cell;b.pos=p;b.last=now;
+        if(debugLog&&changed&&placedLogs++<60)REX::INFO("Native beam ref {:08X} -> weapon {:08X}, at ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),item.GetFormID(),p.x,p.y,p.z);
+    }
+    if(auto root=b.ref->Get3D()){
+        if(!b.seen3D){
+            b.seen3D=true;
+            if(debugLog&&placedLogs++<60)REX::INFO("Native beam {:08X}: engine 3D loaded, parent {}, radius {:.1f}, world ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),root->parent!=nullptr,root->worldBound.fRadius,root->world.translate.x,root->world.translate.y,root->world.translate.z);
+        }
+    }else if(now-b.last>std::chrono::seconds(2)&&!b.seen3D){
+        if(debugLog&&placedLogs++<60)REX::WARN("Native beam {:08X} still has no engine 3D",b.ref->GetFormID());
+        b.seen3D=true; // bounded one-shot warning for this assignment
+    }
+    return true;
+}
+
 inline void clear(){
     for(auto& [k,b]:beams)detach(b);
     beams.clear();
     if(anchor&&anchor->parent)anchor->parent->DetachChild(anchor.get());
     anchor.reset();
     for(auto& l:lights)off(l);
+    for(auto& tier:placed)for(auto& b:tier)offPlaced(b);
 }
 inline void initLights(){
     auto d=RE::TESDataHandler::GetSingleton();if(!d)return;
@@ -157,6 +218,7 @@ inline void initLights(){
             a.attenConstant=b.attenConstant;a.attenScalar=b.attenScalar;a.attenExponent=b.attenExponent;break;
         }
     }
+    initPlaced();
     REX::INFO("LootBeams: {} light slots found",std::count_if(lights.begin(),lights.end(),[](auto& l){return l.ref!=nullptr;}));
 }
 inline unsigned color(Color c){
@@ -236,7 +298,7 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
 }
 template<class Snapshot>
 void tick(const std::vector<Snapshot>& snaps,float dt){
-    if(!enabled){if(!beams.empty()||std::any_of(lights.begin(),lights.end(),[](auto& l){return l.key!=0;}))clear();return;}
+    if(!enabled){clear();return;}
     auto camera=RE::Main::WorldRootCamera();auto world=RE::Main::GetWorldRootNode();if(!camera||!world){clear();return;}
     if(anchor&&anchor->parent!=world)clear();
     auto eye=camera->world.translate;
@@ -246,6 +308,11 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     std::unordered_set<Key> keep;
     struct Live {Key key;unsigned tier;RE::NiPointer<RE::TESObjectREFR> ref;RE::NiPoint3 p;float fade;};
     std::vector<Live> live;std::vector<Candidate> candidates;
+    std::unordered_set<Key> wanted;
+    if(placedBackend){
+        for(auto& s:snaps){if(wanted.size()>=maxBeams)break;auto t=static_cast<unsigned>(s.rating.tier);if(t>=minTier&&t<placed.size())wanted.insert(s.candidate.key);}
+        for(auto& group:placed)for(auto& b:group)if(b.key&&!wanted.contains(b.key))offPlaced(b);
+    }
     for(auto& s:snaps){
         if(keep.size()>=maxBeams)break;
         unsigned tier=static_cast<unsigned>(s.rating.tier);if(tier<minTier||tier>=styles.size())continue;
@@ -254,17 +321,26 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         auto root=ref->Get3D();if(!root)continue;
         auto p=center(*root,*ref);float d=distance(p,eye);
         if(!std::isfinite(d)||d>=range)continue;
-        auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
-        if(!place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d))continue;
-        keep.insert(s.candidate.key);
+        auto bp=p;float fade=distanceFade(d,range*.76f,range);
+        if(placedBackend){
+            auto& group=placed[tier];
+            auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
+            if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[](auto& b){return b.ref&&!b.key;});
+            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,*ref,p))keep.insert(s.candidate.key);
+        }else{
+            auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
+            if(place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d)){
+                keep.insert(s.candidate.key);bp=root->world*b.centerLocal;fade=b.fade;
+            }
+        }
         bool lit=std::any_of(lights.begin(),lights.end(),[&](auto& l){return l.key==s.candidate.key;});
         candidates.push_back({s.candidate.key,s.rating.tier,d,lit});
-        auto bp=root->world*b.centerLocal;
-        live.push_back({s.candidate.key,tier,ref,bp,b.fade});
+        live.push_back({s.candidate.key,tier,ref,bp,fade});
     }
     for(auto it=beams.begin();it!=beams.end();){
         if(!keep.contains(it->first)){detach(it->second);it=beams.erase(it);}else ++it;
     }
+    for(auto& group:placed)for(auto& b:group)if(b.key&&!keep.contains(b.key))offPlaced(b);
     auto keys=select(candidates,maxLights,std::min(range,850.f),true);
     for(auto& l:lights)if(l.key&&std::find(keys.begin(),keys.end(),l.key)==keys.end())off(l);
     for(auto key:keys){
