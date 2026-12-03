@@ -17,9 +17,11 @@ inline bool debugLog=true;
 inline bool worldRootBackend=false;
 inline bool placedBackend=true;
 inline bool solidProbe=false;
+inline bool follow3D=true;
 inline float range=1800.f;
 inline void loadConfig(){
     maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=true;range=1800.f;
+    debugLog=true;worldRootBackend=false;placedBackend=true;solidProbe=false;follow3D=true;
     std::ifstream f("Data/F4SE/Plugins/LootBeams.ini");
     for(std::string line;std::getline(f,line);){
         auto comment=line.find_first_of(";#");if(comment!=std::string::npos)line.resize(comment);
@@ -35,6 +37,7 @@ inline void loadConfig(){
             if(key=="bWorldRootBackend")worldRootBackend=v!=0;
             if(key=="bNativeBeamRefs")placedBackend=v!=0;
             if(key=="bSolidBeamProbe")solidProbe=v!=0;
+            if(key=="bSmoothFollow")follow3D=v!=0;
             if(key=="iMaxBeams")maxBeams=std::clamp(v,1,64);
             if(key=="iMaxLights")maxLights=std::clamp(v,0,4);
             if(key=="iMinimumRarity")minTier=std::clamp(v,0,4);
@@ -166,24 +169,57 @@ inline void initPlaced(){
     }
     REX::INFO("Native beam pool: {} / 48 references (requires updated ESP)",count);
 }
-inline bool updatePlaced(Placed& b,Key key,RE::TESObjectREFR& item,RE::NiPoint3 p){
+inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 p,RE::NiPoint3 eye,Vec3 cameraRight,float phase,float fade){
     auto cell=item.GetParentCell();if(!b.ref||!cell)return false;
     p.z+=6;
     auto now=Clock::now();
     const bool changed=b.key!=key||b.cell!=cell||b.ref->IsDisabled();
     auto delta=b.pos-p;
     float moved=std::hypot(delta.x,delta.y,delta.z);
-    if(changed || (moved>5.f&&now-b.last>std::chrono::milliseconds(250))){
+    if(changed){
         using Move=void(*)(RE::TESObjectREFR*,std::uint32_t*,RE::TESObjectCELL*,RE::TESWorldSpace*,RE::NiPoint3*,RE::NiPoint3*);
         static REL::Relocation<Move> move{REL::ID(2254251)};
-        if(changed)offPlaced(b);
+        offPlaced(b);
         std::uint32_t target=0;RE::NiPoint3 rot{};
         move(b.ref,&target,cell,cell->IsInterior()?nullptr:cell->worldSpace,&p,&rot);
-        if(changed)b.ref->Enable(false);
+        b.ref->Enable(false);
         b.key=key;b.cell=cell;b.pos=p;b.last=now;
         if(debugLog&&changed&&placedLogs++<60)REX::INFO("Native beam ref {:08X} -> weapon {:08X}, at ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),item.GetFormID(),p.x,p.y,p.z);
     }
+    // Within the same cell, use the reference's native position setter instead
+    // of MoveTo (which can rebuild the model). Only reconcile its logical
+    // position at 20 Hz; the already registered render node follows each tick.
+    if(!changed && moved>1.f && now-b.last>=std::chrono::milliseconds(50)){
+        b.ref->SetLocationOnReference(p);
+        b.ref->Update3DPosition(false);
+        b.pos=p;b.last=now;
+    }
     if(auto root=b.ref->Get3D()){
+        if(follow3D && root->parent && std::isfinite(root->parent->world.scale) && std::abs(root->parent->world.scale)>.001f){
+            auto right=beamRight({p.x,p.y,p.z},{eye.x,eye.y,eye.z},cameraRight);
+            RE::NiTransform want{};
+            want.rotate.entry[0]={-right.x,right.y,0,0};
+            want.rotate.entry[1]={-right.y,-right.x,0,0};
+            want.rotate.entry[2]={0,0,1,0};
+            want.translate=p;
+            want.scale=std::max(.7f,fade);
+            root->local=root->parent->world.Invert()*want;
+            if(auto node=root->IsNode()){
+                unsigned i=0;
+                for(auto& child:node->children){
+                    if(!child)continue;
+                    if(i>=2 && !solidProbe){
+                        child->SetAppCulled(!particles);
+                        float t=std::fmod(phase*.42f+float(i)*.31f,1.f);
+                        child->local.translate={std::sin(phase*1.7f+i)*3.f,0.f,8.f+t*styles[tier].height*.80f};
+                        child->local.scale=std::max(.05f,std::sin(t*3.14159265f));
+                    }
+                    ++i;
+                }
+            }
+            RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();
+            root->Update(update);
+        }
         if(!b.seen3D){
             b.seen3D=true;
             if(debugLog&&placedLogs++<60)REX::INFO("Native beam {:08X}: engine 3D loaded, parent {}, radius {:.1f}, world ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),root->parent!=nullptr,root->worldBound.fRadius,root->world.translate.x,root->world.translate.y,root->world.translate.z);
@@ -235,18 +271,19 @@ inline void setLight(Light& l,Key key,unsigned tier,RE::TESObjectREFR& item,RE::
     // Exact AE address-library ID previously used in sibling Loot Shine.
     // No renderer memory writes or hard-coded NiLight field offsets.
     using Move=void(*)(RE::TESObjectREFR*,std::uint32_t*,RE::TESObjectCELL*,RE::TESWorldSpace*,RE::NiPoint3*,RE::NiPoint3*);
-    if(l.key!=key||l.tier!=tier||l.cell!=cell||distance(l.pos,pos)>36.f||l.ref->IsDisabled()){
+    if(l.key!=key||l.tier!=tier||l.cell!=cell||l.ref->IsDisabled()){
         off(l);
         const auto& s=styles[tier];
-        l.base->data.color=color(s.color);l.base->data.radius=static_cast<unsigned>(s.lightRadius);
-        l.base->fade=s.lightStrength;
+        l.base->data.color=color(s.color);l.base->data.radius=static_cast<unsigned>(s.lightRadius*1.65f);
+        l.base->fade=std::min(1.4f,s.lightStrength*1.8f);
         std::uint32_t target=0;RE::NiPoint3 rot{};
         static REL::Relocation<Move> move{REL::ID(2254251)};
         move(l.ref,&target,cell,cell->IsInterior()?nullptr:cell->worldSpace,&pos,&rot);
         l.ref->Enable(false);l.key=key;l.tier=tier;l.cell=cell;l.pos=pos;
         if(debugLog&&lightLogs++<40)REX::INFO("Light slot {:08X} -> handle {:08X} tier {} at ({:.1f},{:.1f},{:.1f})",l.ref->GetFormID(),key,tier,pos.x,pos.y,pos.z);
     }
-    if(l.ref->extraList)if(auto e=l.ref->extraList->GetByType<RE::ExtraLight>())e->lightdata.wantDimmer=unit(fade);
+    if(distance(l.pos,pos)>4.f){l.ref->SetLocationOnReference(pos);l.ref->Update3DPosition(false);l.pos=pos;}
+    if(l.ref->extraList)if(auto e=l.ref->extraList->GetByType<RE::ExtraLight>())e->lightdata.wantDimmer=std::max(.65f,unit(fade));
 }
 inline RE::NiPoint3 center(RE::NiAVObject& root,RE::TESObjectREFR& item){
     auto p=root.worldBound.center;float r=root.worldBound.fRadius;
@@ -328,7 +365,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
             auto& group=placed[solidProbe?5:tier];
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[](auto& b){return b.ref&&!b.key;});
-            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,*ref,p))keep.insert(s.candidate.key);
+            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade))keep.insert(s.candidate.key);
         }else{
             auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
             if(place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d)){

@@ -82,10 +82,12 @@ void scan(){
     std::vector<Snapshot> found;
     auto inspect=[&](RE::TESObjectREFR* ref){
         using Result=RE::BSContainer::ForEachResult;
-        if(!ref||ref==player||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
+        if(!ref||ref==player)return Result::kContinue;
         auto obj=ref->GetObjectReference();
         auto w=obj?obj->As<RE::TESObjectWEAP>():nullptr;
-        if(!w||w->IsBoundWeapon()||w->IsEmbeddedWeapon())return Result::kContinue;
+        if(!w||w->IsBoundWeapon()||w->IsEmbeddedWeapon()||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
+        auto p=visual::center(*ref->Get3D(),*ref);float dist=length({p.x-at.x,p.y-at.y,p.z-at.z});
+        if(!std::isfinite(dist)||dist>=radius)return Result::kContinue;
         auto h=ref->GetHandle();if(!h)return Result::kContinue;
         auto extra=ref->extraList.get();
         const Data* d=&w->weaponData;
@@ -100,8 +102,6 @@ void scan(){
         auto s=stats(*d);
         auto m=calibration.evaluate(category(*w,*d),s,hasInstance?improvement(stats(w->weaponData),s):std::nullopt,legendary(extra));
         auto r=rate(m);
-        auto p=visual::center(*ref->Get3D(),*ref);float dist=length({p.x-at.x,p.y-at.y,p.z-at.z});
-        if(!std::isfinite(dist)||dist>=radius)return Result::kContinue;
         Key id=h.get_handle();if(!id)return Result::kContinue;
         found.push_back({h,{id,r.tier,dist,false},r,{p.x,p.y,p.z}});
         return Result::kContinue;
@@ -148,10 +148,11 @@ void loop(){
             static auto last=Clock::now(),lastScan=last-1s;
             auto now=Clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;
             auto ui=RE::UI::GetSingleton();auto player=RE::PlayerCharacter::GetSingleton();
-            if(!ui||!player||!player->GetParentCell()||ui->menuMode>0||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
+            if(!ui||!player||!player->GetParentCell()||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
                 visual::clear();snapshot.clear();lastScan=now-1s;return;
             }
-            if(now-lastScan>=750ms){scan();lastScan=now;}
+            if(ui->menuMode>0){lastScan=now-1s;return;}
+            if(now-lastScan>=250ms){scan();lastScan=now;}
             visual::tick(snapshot,dt);
         });
     }

@@ -171,10 +171,10 @@ def block_effect_shader(texture, depth_tested, soft_depth, color, strength, mate
     return bytes(o.b)
 
 
-def block_alpha(opaque=False):
+def block_alpha(opaque=False, standard=False):
     o = Out()
     net(o, -1)
-    o.u16(0 if opaque else 0x100D)  # blend on, src = SRC_ALPHA, dst = ONE (additive)
+    o.u16(0 if opaque else 0x10ED if standard else 0x100D)  # blend on, src = SRC_ALPHA, dst = ONE (additive)
     o.u8(0)
     return bytes(o.b)
 
@@ -183,7 +183,7 @@ def build_nif(tier,placed=False):
     color,height,width,halo = STYLES[tier]
     CARDS = [("Beam","Beam",True,0.0),("Cross","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
     probe=placed and tier==5
-    if placed: CARDS = CARDS[:3]+[("Diagonal0","Beam",True,0.0),("Diagonal1","Beam",True,0.0)]
+    if placed: CARDS = [("Beam","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
     if probe: CARDS=[("Beam","Beam",True,0.0),("Cross","Beam",True,0.0)]
     strings = ["LootBeam"] + [c[0] for c in CARDS]
     material_indices = []
@@ -201,8 +201,8 @@ def build_nif(tier,placed=False):
     for i, (name, tex, tested, soft) in enumerate(CARDS):
         base = 1 + i * 3
         blocks.append(("BSTriShape", block_trishape(1 + i, base + 1, base + 2, name, height, width, halo)))
-        blocks.append(("BSEffectShaderProperty", block_effect_shader(tex, tested, soft, color, 2.0 if name=="Beam" else 0.85 if name=="Cross" else 1.0, material_indices[i])))
-        blocks.append(("NiAlphaProperty", block_alpha(probe)))
+        blocks.append(("BSEffectShaderProperty", block_effect_shader(f"Tier{tier}_{tex}", tested, soft, (1.,1.,1.), 1.0, material_indices[i])))
+        blocks.append(("NiAlphaProperty", block_alpha(probe, name=="Beam" or name=="Cross")))
 
     types = []
     for t, _ in blocks:
@@ -333,27 +333,41 @@ def check_nif(data):
     return report
 
 
-def texture(name,w,h):
-    im=Image.new("L",(w,h))
+def texture(tier,name,w,h):
+    # Baked hue plus independent opacity. Standard blending for the beam
+    # preserves saturation even against daylight; additive halo/motes are softer.
+    color=STYLES[tier][0]
+    im=Image.new("RGBA",(w,h))
     for y in range(h):
         for x in range(w):
             u=2*x/(w-1)-1; v=y/(h-1)
             if name=="Beam":
-                a=(.94*math.exp(-(u/.22)**2)+.35*math.exp(-(u/.60)**2))*v**.65
-                a*=min(1,(1-abs(u))*8)*min(1,v*12)
-                a*=.90+.10*math.sin(v*42)**2
+                # Narrow luminous spine, tapered envelope, no square borders.
+                taper=.30+.70*v**.55
+                q=u/taper
+                a=(.88*math.exp(-(q/.115)**2)+.25*math.exp(-(q/.36)**2))
+                a*=v**.55*min(1.,v*9)*min(1.,(1-abs(u))*8)
+                white=.25*math.exp(-(q/.075)**2)
             else:
                 r=math.hypot(u,2*v-1)
-                a=math.exp(-r*r*(9 if name=="Mote" else 4))*max(0,1-r)**1.5
-            im.putpixel((x,y),round(255*max(0,min(1,a))))
+                a=math.exp(-r*r*(8 if name=="Mote" else 4))*max(0,1-r)**1.5
+                a*=.8 if name=="Mote" else .56
+                white=.18*math.exp(-r*r*15)
+            rgb=tuple(round(255*(c+(1-c)*white)) for c in color)
+            im.putpixel((x,y),(*rgb,round(255*max(0,min(1,a)))))
     levels=[]
     while True:
-        white=Image.new("L",im.size,255)
-        levels.append(Image.merge("RGBA",(white,white,white,im)))
+        levels.append(im)
         if im.size==(1,1):break
         im=im.resize((max(1,im.width//2),max(1,im.height//2)),Image.Resampling.LANCZOS)
-    write_dds(os.path.join(TEX_OUT,name+".dds"),levels)
-
+    path=os.path.join(TEX_OUT,f"Tier{tier}_{name}.dds")
+    write_dds(path,levels)
+    # Read actual DDS base-level pixel, not merely generator parameters.
+    with open(path,"rb") as f:
+        f.seek(128+((h*3//4)*w+w//2)*4)
+        b,g,r,alpha=f.read(4)
+    if name=="Beam" and tier in (1,2,3,4):
+        assert max(r,g,b)-min(r,g,b)>50 and alpha>80
 def write_bgem(tier, kind, texture_name, strength, opaque=False):
     """FO4 version-2 BGEM, checked against Material-Editor BaseMaterialFile.cs/BGEM.cs.
     Additive SRC_ALPHA/ONE, depth test on, depth write off, two-sided, no falloff,
@@ -365,14 +379,15 @@ def write_bgem(tier, kind, texture_name, strength, opaque=False):
         return p("I",len(b))+b
     # 63-byte FO4 v2 material header.
     data=b"BGEM"+p("II5f",2,0,0.,0.,1.,1.,1.)
-    data+=p("BII",0,0,0) if opaque else p("BII",1,6,0) # additive blend unless probe
+    blend=(0,0,0) if opaque else (1,6,7) if kind in ("Beam","Cross") else (1,6,0)
+    data+=p("BII",*blend)
     data+=p("BB",0,0) # alpha threshold and test
     data+=bytes([0,1,0,0,0,1,0,1,0,0]) # zwrite,ztest,SSR,wetSSR,decal,two-sided,decalnofade,nonoccluder,refraction,refractionfalloff
     data+=p("fBfB",0.,0,0.,0)
     assert len(data)==63
     # Bethesda material texture paths are relative to the textures directory.
-    data+=string("Effects\\LootBeams\\"+texture_name+".dds")+string("")*4
-    color=STYLES[tier][0]
+    data+=string(f"Effects\\LootBeams\\Tier{tier}_{texture_name}.dds")+string("")*4
+    color=(1.,1.,1.)
     data+=bytes(6) # blood, lighting, falloff, falloff color, palette alpha, soft
     data+=p("3f6fBf",*color,strength,1.,1.,1.,1.,0.,0,0.)
     assert len(data[-47:])==47 # v2 effect tail (6 booleans + 9 floats + byte + float)
@@ -388,18 +403,18 @@ def write_bgem(tier, kind, texture_name, strength, opaque=False):
             assert os.path.isfile(os.path.join(ROOT,"res","textures",tex.replace("\\",os.sep)))
         cursor+=n
     assert len(data)-cursor==47 and data[:8]==b"BGEM"+p("I",2)
-    assert data[32:41]==(p("BII",0,0,0) if opaque else p("BII",1,6,0))
+    assert data[32:41]==p("BII",*blend)
 
 def main():
     os.makedirs(TEX_OUT,exist_ok=True);os.makedirs(NIF_OUT,exist_ok=True);os.makedirs(MAT_OUT,exist_ok=True)
-    for name,w,h in [("Beam",64,256),("Halo",128,128),("Mote",32,32)]:texture(name,w,h)
     for i in range(len(STYLES)):
-        for kind,tex,strength in [("Beam","Beam",2.0),("Cross","Beam",.85),("Halo","Halo",1.0),("Mote","Mote",1.0)]:write_bgem(i,kind,tex,strength)
+        for name,w,h in [("Beam",128,256),("Halo",128,128),("Mote",32,32)]:texture(i,name,w,h)
+        for kind,tex,strength in [("Beam","Beam",1.0),("Cross","Beam",1.0),("Halo","Halo",1.0),("Mote","Mote",1.0)]:write_bgem(i,kind,tex,strength)
         data=build_nif(i)
         check_nif(data)
         with open(os.path.join(NIF_OUT,f"Tier{i}.nif"),"wb") as out:out.write(data)
         if i==5:write_bgem(i,"Probe","Beam",2.0,opaque=True)
         data=build_nif(i,placed=True);check_nif(data)
         with open(os.path.join(NIF_OUT,f"PlacedTier{i}.nif"),"wb") as out:out.write(data)
-    print("Six meshes, three DDS textures and 24 BGEMs generated and structurally checked")
+    print("12 meshes, 18 colored DDS textures and 25 BGEMs generated and structurally checked")
 if __name__=="__main__":main()
