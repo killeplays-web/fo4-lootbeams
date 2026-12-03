@@ -13,12 +13,12 @@ struct Color { float r,g,b; };
 struct Style { Color color; float height,width,halo,lightRadius,lightStrength; };
 // Original tuning, in FO4 game units; not measured BL2 assets.
 inline constexpr std::array<Style,6> styles{{
-    {{.92f,.94f,1.f},94,3.0f,18,65,.25f},
-    {{.20f,1.f,.20f},108,3.2f,20,80,.35f},
-    {{.18f,.45f,1.f},122,3.4f,23,95,.45f},
-    {{.67f,.24f,1.f},136,3.7f,26,110,.55f},
-    {{1.f,.49f,.08f},150,4.0f,30,125,.70f},
-    {{.18f,1.f,.86f},164,4.3f,33,140,.80f}
+    {{.92f,.94f,1.f},140,2.5f,8,65,.25f},
+    {{.20f,1.f,.20f},150,2.6f,9,80,.35f},
+    {{.18f,.45f,1.f},160,2.7f,10,95,.45f},
+    {{.67f,.24f,1.f},170,2.8f,11,110,.55f},
+    {{1.f,.49f,.08f},180,3.0f,12,125,.70f},
+    {{.18f,1.f,.86f},180,3.0f,12,140,.80f}
 }};
 inline float unit(float x) { return std::isfinite(x)?std::clamp(x,0.f,1.f):0.f; }
 struct Metrics {

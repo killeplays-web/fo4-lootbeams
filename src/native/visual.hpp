@@ -12,7 +12,7 @@
 namespace lootbeams::visual {
 using Clock=std::chrono::steady_clock;
 inline unsigned maxBeams=32,maxLights=4,minTier=0;
-inline bool enabled=true, particles=true;
+inline bool enabled=true, particles=false;
 inline bool debugLog=true;
 inline bool worldRootBackend=false;
 inline bool placedBackend=true;
@@ -20,7 +20,7 @@ inline bool solidProbe=false;
 inline bool follow3D=true;
 inline float range=1800.f;
 inline void loadConfig(){
-    maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=true;range=1800.f;
+    maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=false;range=1800.f;
     debugLog=true;worldRootBackend=false;placedBackend=true;solidProbe=false;follow3D=true;
     std::ifstream f("Data/F4SE/Plugins/LootBeams.ini");
     for(std::string line;std::getline(f,line);){
@@ -171,7 +171,7 @@ inline void initPlaced(){
 }
 inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 p,RE::NiPoint3 eye,Vec3 cameraRight,float phase,float fade){
     auto cell=item.GetParentCell();if(!b.ref||!cell)return false;
-    p.z+=6;
+    p.z+=2;
     auto now=Clock::now();
     const bool changed=b.key!=key||b.cell!=cell||b.ref->IsDisabled();
     auto delta=b.pos-p;
@@ -195,14 +195,19 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
         b.pos=p;b.last=now;
     }
     if(auto root=b.ref->Get3D()){
+        if(!solidProbe)if(auto node=root->IsNode()){
+            unsigned index=0;
+            for(auto& child:node->children)if(child){if(index>=3)child->SetAppCulled(!particles);++index;}
+        }
         if(follow3D && root->parent && std::isfinite(root->parent->world.scale) && std::abs(root->parent->world.scale)>.001f){
-            auto right=beamRight({p.x,p.y,p.z},{eye.x,eye.y,eye.z},cameraRight);
             RE::NiTransform want{};
-            want.rotate.entry[0]={-right.x,right.y,0,0};
-            want.rotate.entry[1]={-right.y,-right.x,0,0};
+            // Fixed world-up star. Do not rotate the main beam with the camera:
+            // its three faces already cover every azimuth.
+            want.rotate.entry[0]={1,0,0,0};
+            want.rotate.entry[1]={0,1,0,0};
             want.rotate.entry[2]={0,0,1,0};
             want.translate=p;
-            want.scale=std::max(.7f,fade);
+            want.scale=std::max(.85f,fade);
             root->local=root->parent->world.Invert()*want;
             if(auto node=root->IsNode()){
                 unsigned i=0;

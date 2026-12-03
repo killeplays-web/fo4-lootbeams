@@ -6,7 +6,10 @@ ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEX_OUT=os.path.join(ROOT,"res","textures","Effects","LootBeams")
 NIF_OUT=os.path.join(ROOT,"res","meshes","Effects","LootBeams")
 MAT_OUT=os.path.join(ROOT,"res","materials","Effects","LootBeams")
-STYLES=[((.92,.94,1),94,8,18),((.20,1,.20),108,8.5,20),((.18,.45,1),122,9,23),((.67,.24,1),136,10,26),((1,.49,.08),150,11,30),((.18,1,.86),164,12,33)]
+STYLES=[((.92,.94,1),140,2.5,8),((.20,1,.20),150,2.6,9),((.18,.45,1),160,2.7,10),((.67,.24,1),170,2.8,11),((1,.49,.08),180,3.0,12),((.18,1,.86),180,3.0,12)]
+CORE_ALPHA=(.38,.40,.42,.44,.46,.46)
+GLOW_ALPHA=(.055,.06,.065,.07,.08,.08)
+GLOW_WIDTH=2.4
 def write_dds(path, levels):
     """Uncompressed 32-bit A8R8G8B8 DDS with a full mip chain. levels: list of RGBA images."""
     w, h = levels[0].size
@@ -102,40 +105,28 @@ def block_node(name_index, children):
 
 
 def column_geometry(kind,height,width):
-    """Closed radial mesh, independent of billboard rotation; UV V is height."""
-    sides=24
-    # Core is narrow; the outer additive shell gives a softer envelope.
-    r=width*(.22 if kind=="Column" else .66)
-    rings=[(0.,.70),(.035,1.),(.20,.92),(.48,.73),(.75,.44),(.94,.17),(1.,.025)]
+    """Three double-sided vertical cards in one shape, no tube or caps.
+    Core/outer glow share an azimuth; each card has independent UVs.
+    """
+    r=width*(1 if kind=="Column" else GLOW_WIDTH)
     verts=[];tris=[];basis=[]
-    for z,scale in rings:
-        for i in range(sides+1):
-            angle=2*math.pi*i/sides
-            c,s=math.cos(angle),math.sin(angle)
-            verts.append(((r*scale*c,r*scale*s,z*height),(i/sides,1-z)))
-            basis.append(((c,s,0.),(-s,c,0.),(0.,0.,-1.)))
-    for j in range(len(rings)-1):
-        for i in range(sides):
-            k=j*(sides+1)+i
-            tris.extend([(k,k+1,k+sides+1),(k+1,k+sides+2,k+sides+1)])
-    # Cap both ends without changing the side normals.
-    for j,normal in [(0,(0.,0.,-1.)),(len(rings)-1,(0.,0.,1.))]:
-        center=len(verts);z,scale=rings[j]
-        verts.append(((0.,0.,z*height),(.5,1-z)))
-        basis.append((normal,(1.,0.,0.),(0.,1.,0.)))
-        for i in range(sides+1):
-            angle=2*math.pi*i/sides
-            verts.append(((r*scale*math.cos(angle),r*scale*math.sin(angle),z*height),(i/sides,1-z)))
-            basis.append((normal,(1.,0.,0.),(0.,1.,0.)))
-        for i in range(sides):
-            tris.append((center,center+i+2,center+i+1) if j==0 else (center,center+i+1,center+i+2))
-    # Test actual projected widths over all azimuths; no edge-on collapse.
-    widths=[]
+    for degrees in (0,60,120):
+        angle=math.radians(degrees); c,s=math.cos(angle),math.sin(angle)
+        k=len(verts)
+        verts.extend([((-r*c,-r*s,height),(0,0)),((r*c,r*s,height),(1,0)),
+                      ((r*c,r*s,0),(1,1)),((-r*c,-r*s,0),(0,1))])
+        basis.extend([((-s,c,0.),(c,s,0.),(0.,0.,-1.))]*4)
+        tris.extend([(k,k+1,k+2),(k,k+2,k+3)])
+    # Check actual coverage, not merely angles. At least one card retains
+    # >= cos(30 degrees) of its face-on width for every viewing azimuth.
     for i in range(360):
         angle=math.radians(i)
-        projected=[x*math.cos(angle)+y*math.sin(angle) for (x,y,z),uv in verts]
-        widths.append(max(projected)-min(projected))
-    assert min(widths)>1.97*r and max(widths)/min(widths)<1.02
+        widths=[]
+        for j in range(3):
+            coords=[x*math.cos(angle)+y*math.sin(angle) for (x,y,z),uv in verts[4*j:4*j+4]]
+            widths.append(max(coords)-min(coords))
+        assert max(widths)>=2*r*.865
+    assert len(verts)==12 and len(tris)==6
     return verts,tris,basis
 
 def block_trishape(name_index, shader, alpha, kind, height, width, halo):
@@ -146,7 +137,7 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     o.f32(*IDENTITY)
     o.f32(1.0)
     o.i32(-1)  # collision
-    o.f32(0.0, 0.0, height/2 if kind in ("Beam","Cross","Diagonal0","Diagonal1","Column","Aura") else 0.0, math.hypot(height/2,width) if kind in ("Beam","Cross","Diagonal0","Diagonal1","Column","Aura") else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
+    o.f32(0.0, 0.0, height/2 if kind in ("Beam","Cross","Diagonal0","Diagonal1","Column","Aura") else 0.0, math.hypot(height/2,width*(GLOW_WIDTH if kind=="Aura" else 1)) if kind in ("Beam","Cross","Diagonal0","Diagonal1","Column","Aura") else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
     o.i32(-1)  # skin
     o.i32(shader)
     o.i32(alpha)
@@ -223,7 +214,7 @@ def build_nif(tier,placed=False):
     color,height,width,halo = STYLES[tier]
     CARDS = [("Beam","Beam",True,0.0),("Cross","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
     probe=placed and tier==5
-    if placed: CARDS = [("Column","Column",True,0.0),("Aura","Aura",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
+    if placed: CARDS = [("Column","Column",True,0.0),("Aura","Aura",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0)]
     if probe: CARDS=[("Beam","Beam",True,0.0),("Cross","Beam",True,0.0)]
     strings = ["LootBeam"] + [c[0] for c in CARDS]
     material_indices = []
@@ -389,13 +380,24 @@ def texture(tier,name,w,h):
                 a*=v**.55*min(1.,v*9)*min(1.,(1-abs(u))*8)
                 white=.25*math.exp(-(q/.075)**2)
             elif name in ("Column","Aura"):
-                # Circumferentially uniform hue/alpha; no seam or dark side.
-                a=(.78 if name=="Column" else .10)*v**.72*min(1.,v*9)*min(1.,(1-v)*22+.12)
-                white=.12*v if name=="Column" else 0.
+                # z=0 at the weapon; hold constant width and brightness
+                # until the upper third, then smoothly fade to zero.
+                z=1-v
+                t=max(0.,min(1.,(z-.66)/.34))
+                vertical=(1-t*t*(3-2*t))*(.82+.18*math.exp(-z*7))
+                # A small alpha bump at the contact, not a broad opaque base.
+                if name=="Column":
+                    horizontal=math.exp(-(u/.42)**2)*max(0.,min(1.,(1-abs(u))*8))
+                    a=CORE_ALPHA[tier]*vertical*horizontal
+                    white=.18*math.exp(-(u/.18)**2)
+                else:
+                    horizontal=math.exp(-(u/.52)**2)*max(0.,min(1.,(1-abs(u))*5))
+                    a=GLOW_ALPHA[tier]*vertical*horizontal
+                    white=0.
             else:
                 r=math.hypot(u,2*v-1)
                 a=math.exp(-r*r*(8 if name=="Mote" else 4))*max(0,1-r)**1.5
-                a*=.8 if name=="Mote" else .56
+                a*=.55 if name=="Mote" else .48
                 white=.18*math.exp(-r*r*15)
             rgb=tuple(round(255*(c+(1-c)*white)) for c in color)
             im.putpixel((x,y),(*rgb,round(255*max(0,min(1,a)))))
@@ -412,6 +414,13 @@ def texture(tier,name,w,h):
         b,g,r,alpha=f.read(4)
     if name in ("Beam","Column") and tier in (1,2,3,4):
         assert max(r,g,b)-min(r,g,b)>50 and alpha>80
+    if name in ("Column","Aura"):
+        # Check actual top mip alpha values at the center, edge and tip.
+        peak=levels[0].getpixel((w//2,h-1))[3]
+        assert levels[0].getpixel((w//2,0))[3]==0
+        assert all(levels[0].getpixel((0,y))[3]==0 for y in range(h))
+        assert (80<=peak<=125) if name=="Column" else (10<=peak<=22)
+        assert abs(levels[0].getpixel((w//2,h//2))[3]-peak)<peak*.25
 def write_bgem(tier, kind, texture_name, strength, opaque=False):
     """FO4 version-2 BGEM, checked against Material-Editor BaseMaterialFile.cs/BGEM.cs.
     Additive SRC_ALPHA/ONE, depth test on, depth write off, two-sided, no falloff,
@@ -452,7 +461,7 @@ def write_bgem(tier, kind, texture_name, strength, opaque=False):
 def main():
     os.makedirs(TEX_OUT,exist_ok=True);os.makedirs(NIF_OUT,exist_ok=True);os.makedirs(MAT_OUT,exist_ok=True)
     for i in range(len(STYLES)):
-        for name,w,h in [("Beam",128,256),("Halo",128,128),("Mote",32,32),("Column",16,256),("Aura",16,256)]:texture(i,name,w,h)
+        for name,w,h in [("Beam",128,256),("Halo",128,128),("Mote",32,32),("Column",64,256),("Aura",64,256)]:texture(i,name,w,h)
         for kind,tex,strength in [("Beam","Beam",1.0),("Cross","Beam",1.0),("Halo","Halo",1.0),("Mote","Mote",1.0),("Column","Column",1.0),("Aura","Aura",1.0)]:write_bgem(i,kind,tex,strength)
         data=build_nif(i)
         check_nif(data)
