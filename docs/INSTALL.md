@@ -6,3 +6,5 @@ Merge Data with the game's Data folder, or install with a mod manager using Data
 INI: Data/F4SE/Plugins/LootBeams.ini. Reload a save after changes.
 Set iMaxLights=0 if vanilla lights flicker. Set bDropEnemyWeapons=1 to opt into experimental original-stack weapon drops. Use a disposable test save first.
 Rendering, light movement and weapon drops require gameplay validation on the exact runtime. Beam width/height, distance and particle timing are initial original tuning; no extracted BL2 assets. Static tier colors; distance fade is geometry scale easing, not alpha. No MCM yet. Lights are limited and non-shadow-casting; vanilla engine may still limit overlapping illumination. Remove only after disabling lights and saving, preferably revert to a save made before installing; light refs can be persisted by engine.
+
+0.1.2: install Materials as well as Meshes and Textures. Default attachment uses existing item render branch; bWorldRootBackend=1 selects the previous experimental world-root path. bDebugLog=1 reports effect texture bindings. Use a test save. No ESP FormID changes.

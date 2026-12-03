@@ -5,6 +5,7 @@ from PIL import Image
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEX_OUT=os.path.join(ROOT,"res","textures","Effects","LootBeams")
 NIF_OUT=os.path.join(ROOT,"res","meshes","Effects","LootBeams")
+MAT_OUT=os.path.join(ROOT,"res","materials","Effects","LootBeams")
 STYLES=[((.92,.94,1),94,8,18),((.20,1,.20),108,8.5,20),((.18,.45,1),122,9,23),((.67,.24,1),136,10,26),((1,.49,.08),150,11,30),((.18,1,.86),164,12,33)]
 def write_dds(path, levels):
     """Uncompressed 32-bit A8R8G8B8 DDS with a full mip chain. levels: list of RGBA images."""
@@ -127,6 +128,8 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     o.u16(len(verts))
     o.u32(vsize * len(verts) + 6 * len(tris))
     normal, tangent, bitangent = (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0)
+    if kind=="Cross": normal,tangent=(-1.,0.,0.),(0.,1.,0.)
+    if kind=="Halo": normal,tangent,bitangent=(0.,0.,1.),(1.,0.,0.),(0.,1.,0.)
     for (x, y, z), (u, v) in verts:
         o.half(x); o.half(y); o.half(z); o.half(bitangent[0])
         o.half(u); o.half(v)
@@ -138,14 +141,14 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     return bytes(o.b)
 
 
-def block_effect_shader(texture, depth_tested, soft_depth, color, strength):
+def block_effect_shader(texture, depth_tested, soft_depth, color, strength, material_index):
     o = Out()
-    net(o, -1)
+    net(o, material_index)
     o.u32((SF1_ZBUFFER_TEST | (1 << 3)) if depth_tested else (1 << 3))
     o.u32(SF2_DOUBLE_SIDED | SF2_VERTEX_COLORS)
     o.f32(0.0, 0.0)  # UV offset
     o.f32(1.0, 1.0)  # UV scale
-    o.sized("Effects\\LootBeams\\%s.dds" % texture)
+    o.sized("textures\\Effects\\LootBeams\\%s.dds" % texture)
     o.u8(0)  # texture clamp mode: clamp S, clamp T
     o.u8(0)  # lighting influence: none, the glint makes its own light
     o.u8(0)  # env map min LOD
@@ -174,6 +177,12 @@ def build_nif(tier):
     color,height,width,halo = STYLES[tier]
     CARDS = [("Beam","Beam",True,0.0),("Cross","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
     strings = ["LootBeam"] + [c[0] for c in CARDS]
+    material_indices = []
+    for name,tex,_,_ in CARDS:
+        matname = f"Tier{tier}_{tex}.bgem" if name!="Cross" else f"Tier{tier}_Cross.bgem"
+        path = "materials\\Effects\\LootBeams\\"+matname
+        if path not in strings: strings.append(path)
+        material_indices.append(strings.index(path))
     blocks = []  # (type, data)
     children = []
     for i in range(len(CARDS)):
@@ -182,7 +191,7 @@ def build_nif(tier):
     for i, (name, tex, tested, soft) in enumerate(CARDS):
         base = 1 + i * 3
         blocks.append(("BSTriShape", block_trishape(1 + i, base + 1, base + 2, name, height, width, halo)))
-        blocks.append(("BSEffectShaderProperty", block_effect_shader(tex, tested, soft, color, 2.0 if name=="Beam" else 0.85 if name=="Cross" else 1.0)))
+        blocks.append(("BSEffectShaderProperty", block_effect_shader(tex, tested, soft, color, 2.0 if name=="Beam" else 0.85 if name=="Cross" else 1.0, material_indices[i])))
         blocks.append(("NiAlphaProperty", block_alpha()))
 
     types = []
@@ -301,7 +310,8 @@ def check_nif(data):
             extra = [r.sized() for _ in range(4)]
             r.take("f")
             assert not any(extra)
-            assert os.path.isfile(os.path.join(ROOT, "res", "textures", tex.replace("\\", os.sep))), tex
+            assert os.path.isfile(os.path.join(ROOT, "res", tex.replace("\\", os.sep))), tex
+            assert label.lower().endswith(".bgem") and os.path.isfile(os.path.join(ROOT,"res",label.replace("\\",os.sep))),label
             report.append("%d BSEffectShaderProperty flags %#x/%#x %s colour %s x%g soft %g" % (b, f1, f2, tex, color, scale, soft))
         elif t == "NiAlphaProperty":
             report.append("%d NiAlphaProperty flags %#x threshold %d" % (b, r.take("H"), r.take("B")))
@@ -333,12 +343,50 @@ def texture(name,w,h):
         if im.size==(1,1):break
         im=im.resize((max(1,im.width//2),max(1,im.height//2)),Image.Resampling.LANCZOS)
     write_dds(os.path.join(TEX_OUT,name+".dds"),levels)
+
+def write_bgem(tier, kind, texture_name, strength):
+    """FO4 version-2 BGEM, checked against Material-Editor BaseMaterialFile.cs/BGEM.cs.
+    Additive SRC_ALPHA/ONE, depth test on, depth write off, two-sided, no falloff,
+    no environment or external scene lighting. The BGEM path is a NIF string-table entry.
+    """
+    def p(fmt,*args): return struct.pack("<"+fmt,*args)
+    def string(s):
+        b=s.encode("ascii")+b"\0"
+        return p("I",len(b))+b
+    # 63-byte FO4 v2 material header.
+    data=b"BGEM"+p("II5f",2,0,0.,0.,1.,1.,1.)
+    data+=p("BII",1,6,0) # additive blend
+    data+=p("BB",0,0) # alpha threshold and test
+    data+=bytes([0,1,0,0,0,1,0,1,0,0]) # zwrite,ztest,SSR,wetSSR,decal,two-sided,decalnofade,nonoccluder,refraction,refractionfalloff
+    data+=p("fBfB",0.,0,0.,0)
+    assert len(data)==63
+    # Bethesda material texture paths are relative to the textures directory.
+    data+=string("Effects\\LootBeams\\"+texture_name+".dds")+string("")*4
+    color=STYLES[tier][0]
+    data+=bytes(6) # blood, lighting, falloff, falloff color, palette alpha, soft
+    data+=p("3f6fBf",*color,strength,1.,1.,1.,1.,0.,0,0.)
+    assert len(data[-47:])==47 # v2 effect tail (6 booleans + 9 floats + byte + float)
+    path=os.path.join(MAT_OUT,f"Tier{tier}_{kind}.bgem")
+    with open(path,"wb") as f:f.write(data)
+    # Independently walk all strings and assert exact tail length, fixed header and flags.
+    cursor=63
+    for i in range(5):
+        n=struct.unpack_from("<I",data,cursor)[0];cursor+=4
+        assert n>0 and data[cursor+n-1]==0
+        if i==0:
+            tex=data[cursor:cursor+n-1].decode("ascii")
+            assert os.path.isfile(os.path.join(ROOT,"res","textures",tex.replace("\\",os.sep)))
+        cursor+=n
+    assert len(data)-cursor==47 and data[:8]==b"BGEM"+p("I",2)
+    assert data[32:41]==p("BII",1,6,0)
+
 def main():
-    os.makedirs(TEX_OUT,exist_ok=True);os.makedirs(NIF_OUT,exist_ok=True)
+    os.makedirs(TEX_OUT,exist_ok=True);os.makedirs(NIF_OUT,exist_ok=True);os.makedirs(MAT_OUT,exist_ok=True)
     for name,w,h in [("Beam",64,256),("Halo",128,128),("Mote",32,32)]:texture(name,w,h)
     for i in range(len(STYLES)):
+        for kind,tex,strength in [("Beam","Beam",2.0),("Cross","Beam",.85),("Halo","Halo",1.0),("Mote","Mote",1.0)]:write_bgem(i,kind,tex,strength)
         data=build_nif(i)
         check_nif(data)
         with open(os.path.join(NIF_OUT,f"Tier{i}.nif"),"wb") as out:out.write(data)
-    print("Six beam meshes and three mipmapped DDS textures generated and structurally checked")
+    print("Six meshes, three DDS textures and 24 BGEMs generated and structurally checked")
 if __name__=="__main__":main()

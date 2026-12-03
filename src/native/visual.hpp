@@ -14,6 +14,7 @@ using Clock=std::chrono::steady_clock;
 inline unsigned maxBeams=32,maxLights=4,minTier=0;
 inline bool enabled=true, particles=true;
 inline bool debugLog=true;
+inline bool worldRootBackend=false;
 inline float range=1800.f;
 inline void loadConfig(){
     maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=true;range=1800.f;
@@ -29,6 +30,7 @@ inline void loadConfig(){
             if(key=="bEnabled")enabled=v!=0;
             if(key=="bParticles")particles=v!=0;
             if(key=="bDebugLog")debugLog=v!=0;
+            if(key=="bWorldRootBackend")worldRootBackend=v!=0;
             if(key=="iMaxBeams")maxBeams=std::clamp(v,1,64);
             if(key=="iMaxLights")maxLights=std::clamp(v,0,4);
             if(key=="iMinimumRarity")minTier=std::clamp(v,0,4);
@@ -51,18 +53,26 @@ inline RE::NiNode* model(unsigned tier){
         if(err!=RE::BSResource::ErrorCode::kNone||!models[tier]){
             models[tier].reset();REX::WARN("LootBeams mesh unavailable: {}",path);
         }else{
-            unsigned geo=0,effects=0;
+            unsigned geo=0,effects=0,boundTextures=0;
             for(auto& child:models[tier]->children){
                 if(!child)continue;
                 if(auto g=child->IsGeometry()){
                     ++geo;
                     for(auto& property:g->properties){
                         auto shader=netimmerse_cast<RE::BSShaderProperty*>(property.get());
-                        if(shader&&shader->material&&shader->material->GetType()==RE::BSShaderMaterial::Type::kEffect)++effects;
+                        if(shader&&shader->material&&shader->material->GetType()==RE::BSShaderMaterial::Type::kEffect){
+                            ++effects;
+                            // Exact-runtime read-only inspection of BSEffectShaderMaterial
+                            // base texture NiPointer at +0x58, also used by Loot Shine.
+                            auto addr=reinterpret_cast<std::uintptr_t>(shader->material);
+                            bool bound=*reinterpret_cast<void* const*>(addr+0x58)!=nullptr;
+                            boundTextures+=bound;
+                            if(debugLog)REX::INFO("Tier {} shape {}: base texture {}",tier,child->name.c_str(),bound?"bound":"NULL");
+                        }
                     }
                 }
             }
-            REX::INFO("Beam model tier {}: {} geometry, {} effect materials, radius {:.1f}",tier,geo,effects,models[tier]->worldBound.fRadius);
+            REX::INFO("Beam model tier {}: {} geometry, {} effect materials, {} bound textures",tier,geo,effects,boundTextures);
         }
     }
     return models[tier].get();
@@ -182,9 +192,10 @@ inline RE::NiPoint3 center(RE::NiAVObject& root,RE::TESObjectREFR& item){
     return p;
 }
 inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoint3 eye,Vec3 cameraRight,float dt,float phase,float d){
-    auto parent=worldAnchor();
+    auto parent=worldRootBackend?worldAnchor():root.parent;
+    if(!parent&&!worldRootBackend)parent=worldAnchor();
     if(!parent||!std::isfinite(parent->world.scale)||std::abs(parent->world.scale)<.001f)return false;
-    if(b.root.get()!=&root||b.parent.get()!=parent||!b.node){
+    if(b.root.get()!=&root||b.parent.get()!=parent||!b.node||b.node->parent!=parent){
         detach(b);b.node=clone(model(b.tier));if(!b.node){if(failureLogs++<20)REX::WARN("Beam clone failed tier {}",b.tier);return false;}
         b.parent=RE::NiPointer<RE::NiNode>{parent};b.root=RE::NiPointer<RE::NiAVObject>{&root};
         if(!std::isfinite(root.world.scale)||std::abs(root.world.scale)<.001f){detach(b);return false;}
