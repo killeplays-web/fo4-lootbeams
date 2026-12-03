@@ -16,6 +16,7 @@ inline bool enabled=true, particles=true;
 inline bool debugLog=true;
 inline bool worldRootBackend=false;
 inline bool placedBackend=true;
+inline bool solidProbe=false;
 inline float range=1800.f;
 inline void loadConfig(){
     maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=true;range=1800.f;
@@ -33,6 +34,7 @@ inline void loadConfig(){
             if(key=="bDebugLog")debugLog=v!=0;
             if(key=="bWorldRootBackend")worldRootBackend=v!=0;
             if(key=="bNativeBeamRefs")placedBackend=v!=0;
+            if(key=="bSolidBeamProbe")solidProbe=v!=0;
             if(key=="iMaxBeams")maxBeams=std::clamp(v,1,64);
             if(key=="iMaxLights")maxLights=std::clamp(v,0,4);
             if(key=="iMinimumRarity")minTier=std::clamp(v,0,4);
@@ -144,19 +146,19 @@ struct Placed {
     RE::TESObjectCELL* cell=nullptr;
     RE::NiPoint3 pos{};
     Clock::time_point last{};
-    bool seen3D=false;
+    bool seen3D=false, warned=false;
 };
 inline std::array<std::array<Placed,8>,6> placed;
 inline unsigned placedLogs=0;
 inline void offPlaced(Placed& b){
     if(b.ref&&!b.ref->IsDisabled())b.ref->Disable();
-    b.key=0;b.cell=nullptr;b.seen3D=false;b.last={};
+    b.key=0;b.cell=nullptr;b.seen3D=false;b.warned=false;b.last={};
 }
 inline void initPlaced(){
     auto data=RE::TESDataHandler::GetSingleton();if(!data)return;
     unsigned count=0;
     for(unsigned tier=0;tier<placed.size();++tier){
-        auto base=data->LookupForm<RE::TESForm>(0x809+tier,"LootBeams.esp");
+        auto base=data->LookupForm(0x809+tier,"LootBeams.esp");
         for(unsigned i=0;i<placed[tier].size();++i){
             auto ref=data->LookupForm<RE::TESObjectREFR>(0x810+tier*8+i,"LootBeams.esp");
             if(ref&&base&&ref->GetObjectReference()==base){placed[tier][i].ref=ref;++count;}
@@ -186,9 +188,9 @@ inline bool updatePlaced(Placed& b,Key key,RE::TESObjectREFR& item,RE::NiPoint3 
             b.seen3D=true;
             if(debugLog&&placedLogs++<60)REX::INFO("Native beam {:08X}: engine 3D loaded, parent {}, radius {:.1f}, world ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),root->parent!=nullptr,root->worldBound.fRadius,root->world.translate.x,root->world.translate.y,root->world.translate.z);
         }
-    }else if(now-b.last>std::chrono::seconds(2)&&!b.seen3D){
+    }else if(now-b.last>std::chrono::seconds(2)&&!b.seen3D&&!b.warned){
         if(debugLog&&placedLogs++<60)REX::WARN("Native beam {:08X} still has no engine 3D",b.ref->GetFormID());
-        b.seen3D=true; // bounded one-shot warning for this assignment
+        b.warned=true; // bounded one-shot warning for this assignment
     }
     return true;
 }
@@ -323,7 +325,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(!std::isfinite(d)||d>=range)continue;
         auto bp=p;float fade=distanceFade(d,range*.76f,range);
         if(placedBackend){
-            auto& group=placed[tier];
+            auto& group=placed[solidProbe?5:tier];
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[](auto& b){return b.ref&&!b.key;});
             if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,*ref,p))keep.insert(s.candidate.key);

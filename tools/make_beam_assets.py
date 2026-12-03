@@ -171,10 +171,10 @@ def block_effect_shader(texture, depth_tested, soft_depth, color, strength, mate
     return bytes(o.b)
 
 
-def block_alpha():
+def block_alpha(opaque=False):
     o = Out()
     net(o, -1)
-    o.u16(0x100D)  # blend on, src = SRC_ALPHA, dst = ONE (additive)
+    o.u16(0 if opaque else 0x100D)  # blend on, src = SRC_ALPHA, dst = ONE (additive)
     o.u8(0)
     return bytes(o.b)
 
@@ -182,11 +182,14 @@ def block_alpha():
 def build_nif(tier,placed=False):
     color,height,width,halo = STYLES[tier]
     CARDS = [("Beam","Beam",True,0.0),("Cross","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
+    probe=placed and tier==5
     if placed: CARDS = CARDS[:3]+[("Diagonal0","Beam",True,0.0),("Diagonal1","Beam",True,0.0)]
+    if probe: CARDS=[("Beam","Beam",True,0.0),("Cross","Beam",True,0.0)]
     strings = ["LootBeam"] + [c[0] for c in CARDS]
     material_indices = []
     for name,tex,_,_ in CARDS:
         matname = f"Tier{tier}_{tex}.bgem" if name!="Cross" else f"Tier{tier}_Cross.bgem"
+        if probe: matname="Probe.bgem"
         path = "materials\\Effects\\LootBeams\\"+matname
         if path not in strings: strings.append(path)
         material_indices.append(strings.index(path))
@@ -199,7 +202,7 @@ def build_nif(tier,placed=False):
         base = 1 + i * 3
         blocks.append(("BSTriShape", block_trishape(1 + i, base + 1, base + 2, name, height, width, halo)))
         blocks.append(("BSEffectShaderProperty", block_effect_shader(tex, tested, soft, color, 2.0 if name=="Beam" else 0.85 if name=="Cross" else 1.0, material_indices[i])))
-        blocks.append(("NiAlphaProperty", block_alpha()))
+        blocks.append(("NiAlphaProperty", block_alpha(probe)))
 
     types = []
     for t, _ in blocks:
@@ -351,7 +354,7 @@ def texture(name,w,h):
         im=im.resize((max(1,im.width//2),max(1,im.height//2)),Image.Resampling.LANCZOS)
     write_dds(os.path.join(TEX_OUT,name+".dds"),levels)
 
-def write_bgem(tier, kind, texture_name, strength):
+def write_bgem(tier, kind, texture_name, strength, opaque=False):
     """FO4 version-2 BGEM, checked against Material-Editor BaseMaterialFile.cs/BGEM.cs.
     Additive SRC_ALPHA/ONE, depth test on, depth write off, two-sided, no falloff,
     no environment or external scene lighting. The BGEM path is a NIF string-table entry.
@@ -362,7 +365,7 @@ def write_bgem(tier, kind, texture_name, strength):
         return p("I",len(b))+b
     # 63-byte FO4 v2 material header.
     data=b"BGEM"+p("II5f",2,0,0.,0.,1.,1.,1.)
-    data+=p("BII",1,6,0) # additive blend
+    data+=p("BII",0,0,0) if opaque else p("BII",1,6,0) # additive blend unless probe
     data+=p("BB",0,0) # alpha threshold and test
     data+=bytes([0,1,0,0,0,1,0,1,0,0]) # zwrite,ztest,SSR,wetSSR,decal,two-sided,decalnofade,nonoccluder,refraction,refractionfalloff
     data+=p("fBfB",0.,0,0.,0)
@@ -373,7 +376,7 @@ def write_bgem(tier, kind, texture_name, strength):
     data+=bytes(6) # blood, lighting, falloff, falloff color, palette alpha, soft
     data+=p("3f6fBf",*color,strength,1.,1.,1.,1.,0.,0,0.)
     assert len(data[-47:])==47 # v2 effect tail (6 booleans + 9 floats + byte + float)
-    path=os.path.join(MAT_OUT,f"Tier{tier}_{kind}.bgem")
+    path=os.path.join(MAT_OUT,"Probe.bgem" if opaque else f"Tier{tier}_{kind}.bgem")
     with open(path,"wb") as f:f.write(data)
     # Independently walk all strings and assert exact tail length, fixed header and flags.
     cursor=63
@@ -385,7 +388,7 @@ def write_bgem(tier, kind, texture_name, strength):
             assert os.path.isfile(os.path.join(ROOT,"res","textures",tex.replace("\\",os.sep)))
         cursor+=n
     assert len(data)-cursor==47 and data[:8]==b"BGEM"+p("I",2)
-    assert data[32:41]==p("BII",1,6,0)
+    assert data[32:41]==(p("BII",0,0,0) if opaque else p("BII",1,6,0))
 
 def main():
     os.makedirs(TEX_OUT,exist_ok=True);os.makedirs(NIF_OUT,exist_ok=True);os.makedirs(MAT_OUT,exist_ok=True)
@@ -395,6 +398,7 @@ def main():
         data=build_nif(i)
         check_nif(data)
         with open(os.path.join(NIF_OUT,f"Tier{i}.nif"),"wb") as out:out.write(data)
+        if i==5:write_bgem(i,"Probe","Beam",2.0,opaque=True)
         data=build_nif(i,placed=True);check_nif(data)
         with open(os.path.join(NIF_OUT,f"PlacedTier{i}.nif"),"wb") as out:out.write(data)
     print("Six meshes, three DDS textures and 24 BGEMs generated and structurally checked")
