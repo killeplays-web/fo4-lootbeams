@@ -208,7 +208,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
                 unsigned i=0;
                 for(auto& child:node->children){
                     if(!child)continue;
-                    if(i>=2 && !solidProbe){
+                    if(i>=3 && !solidProbe){
                         child->SetAppCulled(!particles);
                         float t=std::fmod(phase*.42f+float(i)*.31f,1.f);
                         child->local.translate={std::sin(phase*1.7f+i)*3.f,0.f,8.f+t*styles[tier].height*.80f};

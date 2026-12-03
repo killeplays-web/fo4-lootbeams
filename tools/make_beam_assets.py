@@ -101,6 +101,43 @@ def block_node(name_index, children):
     return bytes(o.b)
 
 
+def column_geometry(kind,height,width):
+    """Closed radial mesh, independent of billboard rotation; UV V is height."""
+    sides=24
+    # Core is narrow; the outer additive shell gives a softer envelope.
+    r=width*(.22 if kind=="Column" else .66)
+    rings=[(0.,.70),(.035,1.),(.20,.92),(.48,.73),(.75,.44),(.94,.17),(1.,.025)]
+    verts=[];tris=[];basis=[]
+    for z,scale in rings:
+        for i in range(sides+1):
+            angle=2*math.pi*i/sides
+            c,s=math.cos(angle),math.sin(angle)
+            verts.append(((r*scale*c,r*scale*s,z*height),(i/sides,1-z)))
+            basis.append(((c,s,0.),(-s,c,0.),(0.,0.,-1.)))
+    for j in range(len(rings)-1):
+        for i in range(sides):
+            k=j*(sides+1)+i
+            tris.extend([(k,k+1,k+sides+1),(k+1,k+sides+2,k+sides+1)])
+    # Cap both ends without changing the side normals.
+    for j,normal in [(0,(0.,0.,-1.)),(len(rings)-1,(0.,0.,1.))]:
+        center=len(verts);z,scale=rings[j]
+        verts.append(((0.,0.,z*height),(.5,1-z)))
+        basis.append((normal,(1.,0.,0.),(0.,1.,0.)))
+        for i in range(sides+1):
+            angle=2*math.pi*i/sides
+            verts.append(((r*scale*math.cos(angle),r*scale*math.sin(angle),z*height),(i/sides,1-z)))
+            basis.append((normal,(1.,0.,0.),(0.,1.,0.)))
+        for i in range(sides):
+            tris.append((center,center+i+2,center+i+1) if j==0 else (center,center+i+1,center+i+2))
+    # Test actual projected widths over all azimuths; no edge-on collapse.
+    widths=[]
+    for i in range(360):
+        angle=math.radians(i)
+        projected=[x*math.cos(angle)+y*math.sin(angle) for (x,y,z),uv in verts]
+        widths.append(max(projected)-min(projected))
+    assert min(widths)>1.97*r and max(widths)/min(widths)<1.02
+    return verts,tris,basis
+
 def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     o = Out()
     net(o, name_index)
@@ -109,7 +146,7 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     o.f32(*IDENTITY)
     o.f32(1.0)
     o.i32(-1)  # collision
-    o.f32(0.0, 0.0, height/2 if kind in ("Beam","Cross","Diagonal0","Diagonal1") else 0.0, math.hypot(height/2,width) if kind in ("Beam","Cross") else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
+    o.f32(0.0, 0.0, height/2 if kind in ("Beam","Cross","Diagonal0","Diagonal1","Column","Aura") else 0.0, math.hypot(height/2,width) if kind in ("Beam","Cross","Diagonal0","Diagonal1","Column","Aura") else math.sqrt(2)*halo if kind == "Halo" else 2.0)  # bounding sphere
     o.i32(-1)  # skin
     o.i32(shader)
     o.i32(alpha)
@@ -127,6 +164,8 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
     elif kind == "Halo":
         verts = [((-halo,-halo,0),(0,0)),((halo,-halo,0),(1,0)),((halo,halo,0),(1,1)),((-halo,halo,0),(0,1))]
     tris = [(0, 1, 2), (0, 2, 3)]
+    radial=kind in ("Column","Aura")
+    if radial: verts,tris,basis=column_geometry(kind,height,width)
     o.u32(len(tris))
     o.u16(len(verts))
     o.u32(vsize * len(verts) + 6 * len(tris))
@@ -136,7 +175,8 @@ def block_trishape(name_index, shader, alpha, kind, height, width, halo):
         sign=1 if kind=="Diagonal0" else -1; q=1/math.sqrt(2)
         normal,tangent=(-sign*q,q,0.),(q,sign*q,0.)
     if kind=="Halo": normal,tangent,bitangent=(0.,0.,1.),(1.,0.,0.),(0.,1.,0.)
-    for (x, y, z), (u, v) in verts:
+    for index, ((x,y,z),(u,v)) in enumerate(verts):
+        if radial: normal,tangent,bitangent=basis[index]
         o.half(x); o.half(y); o.half(z); o.half(bitangent[0])
         o.half(u); o.half(v)
         o.u8(unorm8(normal[0])); o.u8(unorm8(normal[1])); o.u8(unorm8(normal[2])); o.u8(unorm8(bitangent[1]))
@@ -183,7 +223,7 @@ def build_nif(tier,placed=False):
     color,height,width,halo = STYLES[tier]
     CARDS = [("Beam","Beam",True,0.0),("Cross","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
     probe=placed and tier==5
-    if placed: CARDS = [("Beam","Beam",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
+    if placed: CARDS = [("Column","Column",True,0.0),("Aura","Aura",True,0.0),("Halo","Halo",True,0.0),("Mote0","Mote",True,0.0),("Mote1","Mote",True,0.0),("Mote2","Mote",True,0.0)]
     if probe: CARDS=[("Beam","Beam",True,0.0),("Cross","Beam",True,0.0)]
     strings = ["LootBeam"] + [c[0] for c in CARDS]
     material_indices = []
@@ -202,7 +242,7 @@ def build_nif(tier,placed=False):
         base = 1 + i * 3
         blocks.append(("BSTriShape", block_trishape(1 + i, base + 1, base + 2, name, height, width, halo)))
         blocks.append(("BSEffectShaderProperty", block_effect_shader(f"Tier{tier}_{tex}", tested, soft, (1.,1.,1.), 1.0, material_indices[i])))
-        blocks.append(("NiAlphaProperty", block_alpha(probe, name=="Beam" or name=="Cross")))
+        blocks.append(("NiAlphaProperty", block_alpha(probe, name in ("Beam","Cross","Column"))))
 
     types = []
     for t, _ in blocks:
@@ -348,6 +388,10 @@ def texture(tier,name,w,h):
                 a=(.88*math.exp(-(q/.115)**2)+.25*math.exp(-(q/.36)**2))
                 a*=v**.55*min(1.,v*9)*min(1.,(1-abs(u))*8)
                 white=.25*math.exp(-(q/.075)**2)
+            elif name in ("Column","Aura"):
+                # Circumferentially uniform hue/alpha; no seam or dark side.
+                a=(.78 if name=="Column" else .10)*v**.72*min(1.,v*9)*min(1.,(1-v)*22+.12)
+                white=.12*v if name=="Column" else 0.
             else:
                 r=math.hypot(u,2*v-1)
                 a=math.exp(-r*r*(8 if name=="Mote" else 4))*max(0,1-r)**1.5
@@ -366,7 +410,7 @@ def texture(tier,name,w,h):
     with open(path,"rb") as f:
         f.seek(128+((h*3//4)*w+w//2)*4)
         b,g,r,alpha=f.read(4)
-    if name=="Beam" and tier in (1,2,3,4):
+    if name in ("Beam","Column") and tier in (1,2,3,4):
         assert max(r,g,b)-min(r,g,b)>50 and alpha>80
 def write_bgem(tier, kind, texture_name, strength, opaque=False):
     """FO4 version-2 BGEM, checked against Material-Editor BaseMaterialFile.cs/BGEM.cs.
@@ -379,7 +423,7 @@ def write_bgem(tier, kind, texture_name, strength, opaque=False):
         return p("I",len(b))+b
     # 63-byte FO4 v2 material header.
     data=b"BGEM"+p("II5f",2,0,0.,0.,1.,1.,1.)
-    blend=(0,0,0) if opaque else (1,6,7) if kind in ("Beam","Cross") else (1,6,0)
+    blend=(0,0,0) if opaque else (1,6,7) if kind in ("Beam","Cross","Column") else (1,6,0)
     data+=p("BII",*blend)
     data+=p("BB",0,0) # alpha threshold and test
     data+=bytes([0,1,0,0,0,1,0,1,0,0]) # zwrite,ztest,SSR,wetSSR,decal,two-sided,decalnofade,nonoccluder,refraction,refractionfalloff
@@ -408,13 +452,13 @@ def write_bgem(tier, kind, texture_name, strength, opaque=False):
 def main():
     os.makedirs(TEX_OUT,exist_ok=True);os.makedirs(NIF_OUT,exist_ok=True);os.makedirs(MAT_OUT,exist_ok=True)
     for i in range(len(STYLES)):
-        for name,w,h in [("Beam",128,256),("Halo",128,128),("Mote",32,32)]:texture(i,name,w,h)
-        for kind,tex,strength in [("Beam","Beam",1.0),("Cross","Beam",1.0),("Halo","Halo",1.0),("Mote","Mote",1.0)]:write_bgem(i,kind,tex,strength)
+        for name,w,h in [("Beam",128,256),("Halo",128,128),("Mote",32,32),("Column",16,256),("Aura",16,256)]:texture(i,name,w,h)
+        for kind,tex,strength in [("Beam","Beam",1.0),("Cross","Beam",1.0),("Halo","Halo",1.0),("Mote","Mote",1.0),("Column","Column",1.0),("Aura","Aura",1.0)]:write_bgem(i,kind,tex,strength)
         data=build_nif(i)
         check_nif(data)
         with open(os.path.join(NIF_OUT,f"Tier{i}.nif"),"wb") as out:out.write(data)
         if i==5:write_bgem(i,"Probe","Beam",2.0,opaque=True)
         data=build_nif(i,placed=True);check_nif(data)
         with open(os.path.join(NIF_OUT,f"PlacedTier{i}.nif"),"wb") as out:out.write(data)
-    print("12 meshes, 18 colored DDS textures and 25 BGEMs generated and structurally checked")
+    print("12 meshes, 30 colored DDS textures and 37 BGEMs generated and structurally checked")
 if __name__=="__main__":main()

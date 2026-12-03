@@ -40,7 +40,7 @@ jobs:
           Copy-Item res/LootBeams.esp package/Data/
           Copy-Item docs/INSTALL.md package/README.txt
           $files = Get-ChildItem package/Data -Recurse -File
-          if ($files.Count -ne 58) { throw "Expected 58 mod files; got $($files.Count)" }
+          if ($files.Count -ne 82) { throw "Expected 82 mod files; got $($files.Count)" }
           Compress-Archive -Path package/* -DestinationPath LootBeams-AE-1.11.240.zip
       - uses: actions/upload-artifact@v4
         with:
