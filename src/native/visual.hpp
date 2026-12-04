@@ -20,6 +20,7 @@ inline bool enabled=true, particles=false;
 inline bool debugLog=true;
 inline bool worldRootBackend=false;
 inline bool placedBackend=true;
+inline bool artBackend=false;
 inline bool solidProbe=false;
 inline bool follow3D=true;
 inline float range=1800.f;
@@ -36,7 +37,7 @@ inline void loadConfig(const settings::Values& values){
  auto n=[&](const char* key,int fallback,int lo,int hi){return settings::number(values,std::string("main:")+key,fallback,lo,hi);};
  enabled=n("bEnabled",1,0,1);particles=n("bParticles",0,0,1);
  debugLog=n("bDebugLog",1,0,1);worldRootBackend=n("bWorldRootBackend",0,0,1);
- placedBackend=n("bNativeBeamRefs",1,0,1);solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
+ placedBackend=n("bNativeBeamRefs",1,0,1);artBackend=n("bNativeArtObjects",0,0,1);solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
  maxBeams=n("iMaxBeams",32,1,40);maxLights=n("iMaxLights",4,0,64);
  minTier=n("iMinimumRarity",0,0,4);range=static_cast<float>(n("iDistance",1800,300,3000));
  palette=n("iColorPalette",0,0,3);
@@ -184,6 +185,44 @@ inline void initPlaced(){
     }
     REX::INFO("Native beam pool: {} / 168 references (requires updated ESP)",count);
 }
+inline void styleBeam(RE::NiAVObject* root,unsigned tier,float phase,bool probe){
+            if(auto node=root->IsNode()){
+                unsigned i=0;
+                for(auto& child:node->children){
+                    if(!child)continue;
+                    if(i<3&&!probe){
+                        float z=heightPct/75.f;
+                        float xy=i==2?std::max(.01f,haloPct/100.f/z):widthPct/90.f/z;
+                        // Geometry-only diagonal matrix, no inverse or collision.
+                        // Conservative model bounds avoid edge clipping at max width.
+                        child->local.rotate.entry[0]={xy,0,0,0};
+                        child->local.rotate.entry[1]={0,xy,0,0};
+                        child->local.rotate.entry[2]={0,0,1,0};
+                        child->SetAppCulled(i==2?haloPct==0.f:i==0?corePct==0.f:glowPct==0.f);
+                        if(auto geom=child->IsGeometry()){
+                            if(xy>1.001f)geom->modelBound.fRadius=std::max(geom->modelBound.fRadius,i==2?40.f:120.f);
+                            // These settings are global, so shared LootBeams-only
+                            // shader properties intentionally receive identical values.
+                            for(auto& prop:geom->properties){
+                                auto shader=netimmerse_cast<RE::BSShaderProperty*>(prop.get());
+                                if(shader&&shader->material&&shader->material->GetType()==RE::BSShaderMaterial::Type::kEffect)
+                                    shader->SetMaterialAlpha(i==0?corePct/100.f:i==1?glowPct/100.f:1.f);
+                            }
+                        }
+                    }
+                    if(i>=3 && !solidProbe){
+                        child->SetAppCulled(!particles);
+                        float t=std::fmod(phase*.42f+float(i)*.31f,1.f);
+                        child->local.translate={std::sin(phase*1.7f+i)*3.f,0.f,6.f+t*styles[tier].height*.60f};
+                        child->local.scale=std::max(.05f,std::sin(t*3.14159265f));
+                    }
+                    ++i;
+                }
+            }
+
+}
+#include "native_art.inc"
+
 inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 p,RE::NiPoint3 eye,Vec3 cameraRight,float phase,float fade){
     auto cell=item.GetParentCell();if(!b.ref||!cell)return false;
     // Begin inside the selected visual shape, with no fixed upward offset.
@@ -229,39 +268,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             want.translate=follow3D?p:b.pos;
             want.scale=(solidProbe?1.f:heightPct/75.f)*std::max(.85f,fade);
             root->local=root->parent->world.Invert()*want;
-            if(auto node=root->IsNode()){
-                unsigned i=0;
-                for(auto& child:node->children){
-                    if(!child)continue;
-                    if(i<3&&!solidProbe){
-                        float z=heightPct/75.f;
-                        float xy=i==2?std::max(.01f,haloPct/100.f/z):widthPct/90.f/z;
-                        // Geometry-only diagonal matrix, no inverse or collision.
-                        // Conservative model bounds avoid edge clipping at max width.
-                        child->local.rotate.entry[0]={xy,0,0,0};
-                        child->local.rotate.entry[1]={0,xy,0,0};
-                        child->local.rotate.entry[2]={0,0,1,0};
-                        child->SetAppCulled(i==2?haloPct==0.f:i==0?corePct==0.f:glowPct==0.f);
-                        if(auto geom=child->IsGeometry()){
-                            if(xy>1.001f)geom->modelBound.fRadius=std::max(geom->modelBound.fRadius,i==2?40.f:120.f);
-                            // These settings are global, so shared LootBeams-only
-                            // shader properties intentionally receive identical values.
-                            for(auto& prop:geom->properties){
-                                auto shader=netimmerse_cast<RE::BSShaderProperty*>(prop.get());
-                                if(shader&&shader->material&&shader->material->GetType()==RE::BSShaderMaterial::Type::kEffect)
-                                    shader->SetMaterialAlpha(i==0?corePct/100.f:i==1?glowPct/100.f:1.f);
-                            }
-                        }
-                    }
-                    if(i>=3 && !solidProbe){
-                        child->SetAppCulled(!particles);
-                        float t=std::fmod(phase*.42f+float(i)*.31f,1.f);
-                        child->local.translate={std::sin(phase*1.7f+i)*3.f,0.f,6.f+t*styles[tier].height*.60f};
-                        child->local.scale=std::max(.05f,std::sin(t*3.14159265f));
-                    }
-                    ++i;
-                }
-            }
+            styleBeam(root,tier,phase,solidProbe);
             RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();
             root->Update(update);
             const auto error=root->world.translate-want.translate;
@@ -294,7 +301,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
 
 inline void clear(){
     for(auto& [k,b]:beams)detach(b);
-    beams.clear();recoveries.clear();
+    beams.clear();recoveries.clear();clearArts();
     if(anchor&&anchor->parent)anchor->parent->DetachChild(anchor.get());
     anchor.reset();
     for(auto& l:lights)off(l);
@@ -319,7 +326,7 @@ inline void initLights(){
             a.attenConstant=b.attenConstant;a.attenScalar=b.attenScalar;a.attenExponent=b.attenExponent;break;
         }
     }
-    initPlaced();
+    initPlaced();initArts();
     REX::INFO("LootBeams: {} light slots found",std::count_if(lights.begin(),lights.end(),[](auto& l){return l.ref!=nullptr;}));
 }
 inline unsigned color(Color c){
@@ -423,19 +430,20 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     auto& matrix=camera->world.rotate.entry;
     Vec3 cr{matrix[0][0],matrix[1][0],matrix[2][0]};
     static float phase=0;phase=std::fmod(phase+dt,1000.f);
-    std::unordered_set<Key> keep;
+    std::unordered_set<Key> keep,keepArt,keepPlaced;
+    unsigned artBudget=2;
     struct Live {Key key;unsigned tier;RE::NiPointer<RE::TESObjectREFR> ref;RE::NiPoint3 p;float fade;};
     std::vector<Live> live;std::vector<Candidate> candidates;
     // Retain only references whose palette and backend are still wanted.
     // This also handles palette swaps without destroying unrelated lights.
     std::unordered_map<Key,unsigned> wanted;
-    if(placedBackend){
+    if(placedBackend||artBackend){
         for(auto& s:snaps){if(wanted.size()>=maxBeams)break;auto t=static_cast<unsigned>(s.rating.tier);if(t>=minTier&&t<styles.size())wanted.emplace(s.candidate.key,solidProbe?5:modelIndex(t));}
     }
     for(unsigned group=0;group<placed.size();++group)for(auto& b:placed[group])if(b.key){
         auto it=wanted.find(b.key);if(it==wanted.end()||it->second!=group)offPlaced(b);
     }
-    if(placedBackend&&!beams.empty()){for(auto& [k,b]:beams)detach(b);beams.clear();}
+    if((placedBackend||artBackend)&&!beams.empty()){for(auto& [k,b]:beams)detach(b);beams.clear();}
     for(auto& s:snaps){
         unsigned tier=static_cast<unsigned>(s.rating.tier);if(tier<minTier||tier>=styles.size())continue;
         auto ref=s.handle.get();
@@ -444,12 +452,17 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         auto p=weaponAnchor(s.candidate.key,*root,*ref,dt);float d=distance(p,eye);
         if(!std::isfinite(d)||d>=range)continue;
         auto bp=p;float fade=distanceFade(d,range*.76f,range);
-        if(keep.size()<maxBeams&&placedBackend&&wanted.contains(s.candidate.key)){
+        bool useArt=artBackend&&!solidProbe;
+        if(keep.size()<maxBeams&&useArt&&wanted.contains(s.candidate.key)){
+            const auto result=updateArt(s.candidate.key,tier,*ref,*root,p,phase+float(s.candidate.key%101)*.1f,fade,artBudget);
+            if(result!=ArtResult::fallback){keepArt.insert(s.candidate.key);keep.insert(s.candidate.key);}
+        }
+        if(!keepArt.contains(s.candidate.key)&&keep.size()<maxBeams&&(placedBackend||useArt)&&wanted.contains(s.candidate.key)){
             auto& group=placed[solidProbe?5:modelIndex(tier)];
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.ref&&!b.key&&now>=b.available&&b.ref->IsDisabled();});
-            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade))keep.insert(s.candidate.key);
-        }else if(!placedBackend&&keep.size()<maxBeams){
+            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade)){keep.insert(s.candidate.key);keepPlaced.insert(s.candidate.key);}
+        }else if(!placedBackend&&!artBackend&&keep.size()<maxBeams){
             auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
             if(place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d)){
                 keep.insert(s.candidate.key);bp=p;fade=b.fade;
@@ -462,7 +475,8 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     for(auto it=beams.begin();it!=beams.end();){
         if(!keep.contains(it->first)){detach(it->second);it=beams.erase(it);}else ++it;
     }
-    for(auto& group:placed)for(auto& b:group)if(b.key&&!keep.contains(b.key))offPlaced(b);
+    for(auto& group:placed)for(auto& b:group)if(b.key&&!keepPlaced.contains(b.key))offPlaced(b);
+    pruneArts(keepArt,now);
     auto keys=select(candidates,lightPct>0.f?maxLights:0,std::min(range,850.f),true);
     for(auto& l:lights)if(l.key&&std::find(keys.begin(),keys.end(),l.key)==keys.end())off(l);
     unsigned activationBudget=4,refreshBudget=2;

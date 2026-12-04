@@ -172,7 +172,7 @@ void message(F4SE::MessagingInterface::Message* m){
         active=false;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        visual::clear();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
+        visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
     default:break;
     }
 }

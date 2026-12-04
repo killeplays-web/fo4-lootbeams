@@ -204,6 +204,15 @@
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
+        },
+        {
+          "id": "bNativeArtObjects:Main",
+          "text": "Native art attachment (experimental)",
+          "help": "Use engine-managed art effects on weapons. Falls back to placed beams if attachment fails. Restart from a spare save when testing.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         }
       ]
     },
