@@ -1,4 +1,5 @@
 #include "lootbeams/anchor.hpp"
+#include "lootbeams/surface.hpp"
 #include <cstdlib>
 #include <iostream>
 using namespace lootbeams;
@@ -19,5 +20,12 @@ int main(){
         for(auto& s:rotated){auto p=s.center;s.center={p.x*std::cos(a)-p.y*std::sin(a)+100,p.x*std::sin(a)+p.y*std::cos(a)-50,p.z+22};}
         check(choose(rotated)==expected);
     }
+    std::vector<Vec3> verts{{0,0,0},{10,0,0},{0,10,0},{0,0,0}};
+    std::vector<std::uint16_t> ids{0,1,2};
+    auto p=surfacePoint(verts,ids,{3,3,5});check(p&&length(*p-Vec3{3,3,0})<.001f);
+    p=surfacePoint(verts,ids,{8,8,2});check(p&&length(*p-Vec3{5,5,0})<.001f);
+    ids={0,1,9};check(!surfacePoint(verts,ids,{0,0,0}));
+    ids={0,3,0};check(!surfacePoint(verts,ids,{0,0,0}));
+    check(halfPosition(0x3c00)==1.f&&halfPosition(0xc000)==-2.f&&halfPosition(0x0001)>0.f);
     std::cout<<"Anchor tests passed\n";
 }

@@ -3,6 +3,8 @@
 #include <F4SE/F4SE.h>
 #include "lootbeams/core.hpp"
 #include "lootbeams/anchor.hpp"
+#include "lootbeams/surface.hpp"
+#include <cstring>
 #include "lootbeams/settings.hpp"
 #include <array>
 #include <fstream>
@@ -206,7 +208,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
     // position at 20 Hz; the already registered render node follows each tick.
     if(!changed && moved>(follow3D?3.f:1.f) && now-b.last>=std::chrono::milliseconds(follow3D?100:50)){
         b.ref->SetLocationOnReference(p);
-        b.ref->Update3DPosition(false);
+        if(!follow3D||!b.ref->Get3D())b.ref->Update3DPosition(false);
         b.pos=p;b.last=now;
     }
     auto loaded=b.ref->Get3D();
@@ -262,6 +264,9 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             }
             RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();
             root->Update(update);
+            const auto error=root->world.translate-want.translate;
+            if(debugLog&&std::hypot(error.x,error.y,error.z)>2.f&&placedLogs++<80)
+                REX::WARN("Beam transform mismatch {:08X}: error {:.2f}",item.GetFormID(),std::hypot(error.x,error.y,error.z));
         }
         if(!b.seen3D){
             b.seen3D=true;

@@ -1,3 +1,50 @@
+// Read-only bounded CPU snapshot. No GPU mapping or engine buffer writes.
+// SEH guard is deliberately isolated in a function with no destructible locals.
+inline bool copyAnchorBuffers(RE::BSGeometry* g, std::uint8_t* vertices,std::size_t vbSize,std::uint16_t* indices,std::size_t ibSize,std::uint64_t desc){
+#if defined(_MSC_VER)
+    __try {
+        auto data=static_cast<RE::BSGraphics::TriShape*>(g->rendererData);
+        if(!data||data->vertexDesc.desc!=desc)return false;
+        auto vb=data->vertexBuffer;auto ib=data->indexBuffer;
+        if(!vb||!ib||!vb->data||!ib->data||vb->invalidCpuData||ib->invalidCpuData||vb->pendingCopy||ib->pendingCopy||
+           vb->dataOffset!=0||ib->dataOffset!=0||vb->dataSize<vbSize||ib->dataSize<ibSize||
+           vb->maxDataSize<vbSize||ib->maxDataSize<ibSize)return false;
+        std::memcpy(vertices,vb->data,vbSize);std::memcpy(indices,ib->data,ibSize);
+        return g->rendererData==data&&data->vertexBuffer==vb&&data->indexBuffer==ib&&!vb->invalidCpuData&&!ib->invalidCpuData&&!vb->pendingCopy&&!ib->pendingCopy;
+    } __except(1) {return false;}
+#else
+    return false;
+#endif
+}
+inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj,RE::NiPoint3 target){
+    auto tri=obj.IsTriShape();
+    if(!tri||tri->skinInstance||!tri->rendererData||!tri->numVertices||!tri->numTriangles||tri->numTriangles>100000)return {};
+    auto desc=tri->vertexDesc;using V=RE::BSGraphics::Vertex;
+    if(!desc.HasFlag(V::VF_VERTEX)||desc.HasFlag(V::VF_SKINNED))return {};
+    const bool full=desc.HasFlag(V::VF_FULLPREC);
+    const unsigned stride=desc.GetSize(),posSize=full?12:6;
+    if(stride<posSize||stride>64)return {};
+    const std::size_t vbSize=std::size_t(stride)*tri->numVertices;
+    const std::size_t indexCount=std::size_t(tri->numTriangles)*3;
+    if(vbSize>4*1024*1024)return {};
+    std::vector<std::uint8_t> bytes(vbSize);
+    std::vector<std::uint16_t> indices(indexCount);
+    if(!copyAnchorBuffers(tri,bytes.data(),bytes.size(),indices.data(),indices.size()*2,desc.desc))return {};
+    std::vector<Vec3> vertices;vertices.reserve(tri->numVertices);
+    auto bound=tri->modelBound;
+    for(unsigned i=0;i<tri->numVertices;++i){
+        auto src=bytes.data()+std::size_t(i)*stride;Vec3 p{};
+        if(full){float f[3];std::memcpy(f,src,12);p={f[0],f[1],f[2]};}
+        else{std::uint16_t h[3];std::memcpy(h,src,6);p={anchoring::halfPosition(h[0]),anchoring::halfPosition(h[1]),anchoring::halfPosition(h[2])};}
+        // Reject inconsistent layouts and malformed or stale buffers.
+        if(!finite(p)||length(p-Vec3{bound.center.x,bound.center.y,bound.center.z})>bound.fRadius*1.25f+2.f)return {};
+        vertices.push_back(p);
+    }
+    auto point=anchoring::surfacePoint(vertices,indices,{target.x,target.y,target.z});
+    if(!point)return {};
+    return RE::NiPoint3{point->x,point->y,point->z};
+}
+
 // Included inside lootbeams::visual after center(). No renderer-buffer reads.
 struct AnchorState {
     std::uintptr_t rootID=0,shapeID=0;
@@ -86,9 +133,11 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         visit(visit,&root,"",0);
         if(auto selected=anchoring::choose(scores)){
             auto& choice=sources[*selected];auto& score=scores[*selected];
+            bool triangle=false;
+            if(!score.explicitAnchor)if(auto point=triangleAnchor(*choice.obj,choice.point)){choice.point=*point;triangle=true;}
             a.shapeID=reinterpret_cast<std::uintptr_t>(choice.obj);a.path=std::move(choice.path);a.local=choice.point;
-            a.rootLocal={score.center.x,score.center.y,score.center.z};a.fallbackValid=true;a.valid=true;
-            if(debugLog&&anchorLogs++<80)REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",item.GetFormID(),score.name,score.parent,a.local.x,a.local.y,a.local.z,score.radius,score.explicitAnchor?" explicit":"");
+            a.rootLocal=inv*(choice.obj->world*a.local);a.fallbackValid=true;a.valid=true;
+            if(debugLog&&anchorLogs++<80)REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",item.GetFormID(),score.name,score.parent,a.local.x,a.local.y,a.local.z,score.radius,score.explicitAnchor?" explicit":triangle?" triangle":" bounds fallback");
             return choice.obj->world*a.local;
         }
         if(!a.fallbackValid){
