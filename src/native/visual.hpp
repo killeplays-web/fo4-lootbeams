@@ -2,6 +2,7 @@
 #include <RE/Fallout.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/core.hpp"
+#include "lootbeams/anchor.hpp"
 #include "lootbeams/settings.hpp"
 #include <array>
 #include <fstream>
@@ -361,66 +362,7 @@ inline RE::NiPoint3 center(RE::NiAVObject& root,RE::TESObjectREFR& item){
     if(!std::isfinite(r)||r<=0||r>256||!finite({p.x,p.y,p.z})||distance(p,rootPos)>256.f)p=rootPos;
     return p;
 }
-// Model-space anchoring: choose a renderable weapon shape, not Havok origin.
-// Store a stable point in the root coordinate system; recompute only when the
-// loaded model is replaced. Bounds are an approximation of the visible mesh.
-struct AnchorState {
-    std::uintptr_t rootID=0;
-    RE::NiPoint3 local{},filtered{};
-    bool valid=false, initialized=false;
-    Clock::time_point last{},retry{};
-};
-inline std::unordered_map<Key,AnchorState> weaponAnchors;
-inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR& item,float dt){
-    auto& a=weaponAnchors[key];
-    auto id=reinterpret_cast<std::uintptr_t>(&root);
-    auto now=Clock::now();a.last=now;
-    if(!std::isfinite(root.world.scale)||std::abs(root.world.scale)<.001f)return center(root,item);
-    if(a.rootID!=id||(!a.valid&&now>=a.retry)){
-        a={};a.rootID=id;a.last=now;
-        const auto inv=root.world.Invert();
-        auto fallback=center(root,item);
-        RE::NiPoint3 best=fallback;
-        float bestRadius=0.f;
-        unsigned budget=256;
-        auto visit=[&](auto&& self,RE::NiAVObject* obj,unsigned depth)->void{
-            if(!obj||!budget||depth>12||obj->GetAppCulled())return;
-            --budget;
-            if(auto geo=obj->IsGeometry()){
-                float r=geo->modelBound.fRadius*std::abs(geo->world.scale);
-                auto p=geo->world*geo->modelBound.center;
-                if(std::isfinite(r)&&r>.1f&&r<512.f&&finite({p.x,p.y,p.z})&&distance(p,root.world.translate)<512.f&&r>bestRadius){
-                    best=p;bestRadius=r;
-                }
-            }else if(auto node=obj->IsNode())for(auto& child:node->children)if(child)self(self,child.get(),depth+1);
-        };
-        visit(visit,&root,0);
-        // Preserve the good small-weapon placement if the root center is
-        // already close to the selected render shape. Large models use the
-        // dominant shape center, not the combined collision/attachment bound.
-        auto chosen=bestRadius>0.f&&(root.worldBound.fRadius>48.f||distance(best,fallback)>std::min(8.f,bestRadius*.45f))?best:fallback;
-        if(bestRadius>0.f&&distance(chosen,best)>bestRadius*.6f)chosen=best;
-        a.local=inv*chosen;
-        a.valid=bestRadius>0.f&&finite({a.local.x,a.local.y,a.local.z});
-        a.retry=now+std::chrono::milliseconds(500);
-        if(debugLog&&bestRadius>0.f&&root.worldBound.fRadius>48.f)
-            REX::INFO("Large weapon anchor {:08X}: geometry radius {:.1f}, root radius {:.1f}, local ({:.1f},{:.1f},{:.1f})",item.GetFormID(),bestRadius,root.worldBound.fRadius,a.local.x,a.local.y,a.local.z);
-    }
-    auto target=a.valid?root.world*a.local:center(root,item);
-    if(!finite({target.x,target.y,target.z}))return center(root,item);
-    if(!a.initialized){a.filtered=target;a.initialized=true;return target;}
-    float delta=distance(target,a.filtered);
-    // Suppress sub-unit physics jitter; fast motion follows immediately.
-    // Short exponential settling for small movements, no long trailing.
-    if(delta>8.f)a.filtered=target;
-    else if(delta>.18f){
-        float t=1.f-std::exp(-std::clamp(dt,0.f,.1f)*38.f);
-        a.filtered.x+=(target.x-a.filtered.x)*t;
-        a.filtered.y+=(target.y-a.filtered.y)*t;
-        a.filtered.z+=(target.z-a.filtered.z)*t;
-    }
-    return a.filtered;
-}
+#include "anchor_runtime.inc"
 
 inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoint3 eye,Vec3 cameraRight,float dt,float phase,float d){
     auto parent=worldRootBackend?worldAnchor():root.parent;
@@ -430,15 +372,14 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
         detach(b);b.node=clone(model(b.tier));if(!b.node){if(failureLogs++<20)REX::WARN("Beam clone failed tier {}",b.tier);return false;}
         b.parent=RE::NiPointer<RE::NiNode>{parent};b.root=RE::NiPointer<RE::NiAVObject>{&root};
         if(!std::isfinite(root.world.scale)||std::abs(root.world.scale)<.001f){detach(b);return false;}
-        auto p=center(root,item);b.centerLocal=root.world.Invert()*p;
+        auto p=weaponAnchor(item.GetHandle().get_handle(),root,item,dt);b.centerLocal=root.world.Invert()*p;
         parent->AttachChild(b.node.get(),true);
         if(b.node->parent!=parent){if(failureLogs++<20)REX::WARN("Beam attach failed");detach(b);return false;}
         b.node->CullNode(false);
         if(debugLog&&attachLogs++<40)REX::INFO("Attached beam for {:08X} tier {} root world ({:.1f},{:.1f},{:.1f}) ref ({:.1f},{:.1f},{:.1f})",item.GetFormID(),b.tier,p.x,p.y,p.z,item.GetPosition().x,item.GetPosition().y,item.GetPosition().z);
     }
-    auto p=root.world*b.centerLocal;
+    auto p=weaponAnchor(item.GetHandle().get_handle(),root,item,dt);
     if(!finite({p.x,p.y,p.z}))return false;
-    p.z+=4.f;
     float target=distanceFade(d,range*.76f,range);
     b.fade=std::min(target,b.fade+dt*5.f);
     auto right=beamRight({p.x,p.y,p.z},{eye.x,eye.y,eye.z},cameraRight);
@@ -470,7 +411,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     if(!enabled){clear();weaponAnchors.clear();return;}
     auto now=Clock::now();
     std::erase_if(recoveries,[&](auto& e){return e.second.expires<=now;});
-    std::erase_if(weaponAnchors,[&](auto& e){return now-e.second.last>std::chrono::seconds(3);});
+    std::erase_if(weaponAnchors,[&](auto& e){return now-e.second.last>std::chrono::seconds(60);});
     auto camera=RE::Main::WorldRootCamera();auto world=RE::Main::GetWorldRootNode();if(!camera||!world){clear();return;}
     if(anchor&&anchor->parent!=world)clear();
     auto eye=camera->world.translate;
@@ -506,7 +447,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         }else if(!placedBackend&&keep.size()<maxBeams){
             auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
             if(place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d)){
-                keep.insert(s.candidate.key);bp=root->world*b.centerLocal;fade=b.fade;
+                keep.insert(s.candidate.key);bp=p;fade=b.fade;
             }
         }
         bool lit=std::any_of(lights.begin(),lights.end(),[&](auto& l){return l.key==s.candidate.key;});
