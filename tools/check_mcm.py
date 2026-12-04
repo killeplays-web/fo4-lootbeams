@@ -19,6 +19,7 @@ for ctl in cfg["content"]+[c for page in cfg["pages"] for c in page["content"]]:
     assert legacy.getint(section,key)==val
     opt=ctl["valueOptions"]
     assert opt["sourceType"] in ("ModSettingBool","ModSettingInt")
+    if ctl["id"]=="iMaxLights:Main":assert opt["max"]==64 and val==4
     if ctl["type"]=="slider":
         assert opt["min"]<=val<=opt["max"] and opt["step"]>0
     elif ctl["type"]=="stepper":

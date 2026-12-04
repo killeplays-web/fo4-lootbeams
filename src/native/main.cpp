@@ -153,7 +153,7 @@ void loop(){
                 visual::clear();snapshot.clear();lastScan=now-1s;return;
             }
             if(ui->menuMode>0){lastScan=now-1s;lastConfig=now-2s;return;}
-            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){visual::clear();currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;lastScan=now-1s;}}
+            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;lastScan=now-1s;}}
             if(now-lastScan>=250ms){scan();lastScan=now;}
             visual::tick(snapshot,dt);
         });

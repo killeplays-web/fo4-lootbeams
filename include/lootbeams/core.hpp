@@ -82,7 +82,7 @@ struct Candidate { Key key; Tier tier; float distance; bool alreadyLit=false; };
 inline std::vector<Key> select(std::span<const Candidate> items,unsigned limit,float maxDistance,bool lights) {
     std::vector<Candidate> valid;
     if(!std::isfinite(maxDistance)||maxDistance<=0||limit==0) return {};
-    limit=std::min(limit,lights?4u:64u);
+    limit=std::min(limit,64u);
     for(auto c:items) if(c.key && std::isfinite(c.distance) && c.distance>=0 && c.distance<maxDistance &&
         static_cast<unsigned>(c.tier)<styles.size()) valid.push_back(c);
     auto priority=[&](Candidate c){

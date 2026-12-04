@@ -135,12 +135,12 @@
         {
           "id": "iMaxLights:Main",
           "text": "Maximum lights",
-          "help": "0 disables environmental lights.",
+          "help": "0 disables illumination. Up to 64 non-shadow lights, subject to vanilla engine limits. High values may hurt performance.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
             "min": 0,
-            "max": 4,
+            "max": 64,
             "step": 1
           }
         },

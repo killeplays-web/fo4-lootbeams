@@ -32,7 +32,10 @@ int main(){
     check(select(c,0,100,true).empty());
     std::vector<Candidate> many;
     for(unsigned i=1;i<=100;++i) many.push_back({i,Tier::common,1});
-    check(select(many,100,100,true).size()==4);
+    check(select(many,4,100,true).size()==4);
+    check(select(many,32,100,true).size()==32);
+    check(select(many,64,100,true).size()==64);
+    check(select(many,100,100,true).size()==64);
     check(select(many,100,100,false).size()==64);
     std::cout<<"Core tests passed\n";
 }
