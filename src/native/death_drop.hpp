@@ -26,6 +26,7 @@ struct Launch {RE::ObjectRefHandle handle;float x,y;Clock::time_point due,expire
 inline std::vector<Launch> launches;
 inline unsigned impulseStrength=8;
 inline void tickLaunches(){
+    if(!session||!enabled||launches.empty())return;
     auto now=Clock::now();unsigned budget=4;
     for(auto it=launches.begin();it!=launches.end();){
         if(now>=it->expires){it=launches.erase(it);continue;}
@@ -33,7 +34,7 @@ inline void tickLaunches(){
         auto ref=it->handle.get();
         if(!ref||ref->IsDeleted()||ref->IsDisabled()||!ref->GetParentCell()){it=launches.erase(it);continue;}
         auto root=ref->Get3D();
-        if(!root||!root->parent){++it;continue;}
+        if(!root){++it;continue;}
         auto collision=RE::bhkUtilFunctions::FindFirstCollisionObject(root);
         if(!collision||!collision->GetBody()){++it;continue;}
         auto vm=RE::BSScript::Internal::VirtualMachine::GetSingleton();
@@ -122,7 +123,6 @@ inline void drop(RE::Actor& actor){
 }
 inline void tick(){
     if(!session||!enabled)return;
-    tickLaunches();
     auto now=Clock::now();
     std::erase_if(dying,[&](auto& e){return e.second<now;});
     std::erase_if(processed,[&](auto& e){return e.second<now;});

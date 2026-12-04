@@ -368,7 +368,7 @@ struct AnchorState {
     std::uintptr_t rootID=0;
     RE::NiPoint3 local{},filtered{};
     bool valid=false, initialized=false;
-    Clock::time_point last{};
+    Clock::time_point last{},retry{};
 };
 inline std::unordered_map<Key,AnchorState> weaponAnchors;
 inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR& item,float dt){
@@ -376,7 +376,7 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
     auto id=reinterpret_cast<std::uintptr_t>(&root);
     auto now=Clock::now();a.last=now;
     if(!std::isfinite(root.world.scale)||std::abs(root.world.scale)<.001f)return center(root,item);
-    if(a.rootID!=id||!a.valid){
+    if(a.rootID!=id||(!a.valid&&now>=a.retry)){
         a={};a.rootID=id;a.last=now;
         const auto inv=root.world.Invert();
         auto fallback=center(root,item);
@@ -401,7 +401,8 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         auto chosen=bestRadius>0.f&&(root.worldBound.fRadius>48.f||distance(best,fallback)>std::min(8.f,bestRadius*.45f))?best:fallback;
         if(bestRadius>0.f&&distance(chosen,best)>bestRadius*.6f)chosen=best;
         a.local=inv*chosen;
-        a.valid=finite({a.local.x,a.local.y,a.local.z});
+        a.valid=bestRadius>0.f&&finite({a.local.x,a.local.y,a.local.z});
+        a.retry=now+std::chrono::milliseconds(500);
         if(debugLog&&bestRadius>0.f&&root.worldBound.fRadius>48.f)
             REX::INFO("Large weapon anchor {:08X}: geometry radius {:.1f}, root radius {:.1f}, local ({:.1f},{:.1f},{:.1f})",item.GetFormID(),bestRadius,root.worldBound.fRadius,a.local.x,a.local.y,a.local.z);
     }
