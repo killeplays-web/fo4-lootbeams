@@ -195,6 +195,15 @@
             "max": 40,
             "step": 1
           }
+        },
+        {
+          "id": "bSmoothFollow:Main",
+          "text": "Smooth follow",
+          "help": "Follow weapon physics every render task. Off uses the native position synchronization interval; dimensions still apply.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         }
       ]
     },

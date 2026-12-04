@@ -15,6 +15,7 @@ jobs:
           python -m pip install Pillow
           python tools/make_beam_assets.py
           python tools/make_light_plugin.py
+          python tools/check_mcm.py
       - name: Pin CommonLibF4
         shell: pwsh
         run: |

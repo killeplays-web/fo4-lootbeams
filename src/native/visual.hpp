@@ -200,14 +200,14 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             unsigned index=0;
             for(auto& child:node->children)if(child){if(index>=3)child->SetAppCulled(!particles);++index;}
         }
-        if(follow3D && root->parent && std::isfinite(root->parent->world.scale) && std::abs(root->parent->world.scale)>.001f){
+        if(root->parent && std::isfinite(root->parent->world.scale) && std::abs(root->parent->world.scale)>.001f){
             RE::NiTransform want{};
             // Fixed world-up star. Do not rotate the main beam with the camera:
             // its three faces already cover every azimuth.
             want.rotate.entry[0]={1,0,0,0};
             want.rotate.entry[1]={0,1,0,0};
             want.rotate.entry[2]={0,0,1,0};
-            want.translate=p;
+            want.translate=follow3D?p:b.pos;
             want.scale=(solidProbe?1.f:heightPct/75.f)*std::max(.85f,fade);
             root->local=root->parent->world.Invert()*want;
             if(auto node=root->IsNode()){
@@ -216,7 +216,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
                     if(!child)continue;
                     if(i<3&&!solidProbe){
                         float z=heightPct/75.f;
-                        float xy=i==2?haloPct/100.f/z:widthPct/90.f/z;
+                        float xy=i==2?std::max(.01f,haloPct/100.f/z):widthPct/90.f/z;
                         // Geometry-only diagonal matrix, no inverse or collision.
                         // Conservative model bounds avoid edge clipping at max width.
                         child->local.rotate.entry[0]={xy,0,0,0};
@@ -224,7 +224,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
                         child->local.rotate.entry[2]={0,0,1,0};
                         child->SetAppCulled(i==2?haloPct==0.f:i==0?corePct==0.f:glowPct==0.f);
                         if(auto geom=child->IsGeometry()){
-                            geom->modelBound.fRadius=std::max(geom->modelBound.fRadius,i==2?40.f:120.f);
+                            if(xy>1.001f)geom->modelBound.fRadius=std::max(geom->modelBound.fRadius,i==2?40.f:120.f);
                             // These settings are global, so shared LootBeams-only
                             // shader properties intentionally receive identical values.
                             for(auto& prop:geom->properties){

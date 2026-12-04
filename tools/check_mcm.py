@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+import configparser, json
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+folder=root/"res/MCM/Config/LootBeams"
+cfg=json.loads((folder/"config.json").read_text())
+defaults=configparser.ConfigParser()
+defaults.read(folder/"settings.ini")
+legacy=configparser.ConfigParser()
+legacy.read(root/"res/F4SE/Plugins/LootBeams.ini")
+assert cfg["modName"]==folder.name
+seen=set()
+for ctl in cfg["content"]+[c for page in cfg["pages"] for c in page["content"]]:
+    if "id" not in ctl:continue
+    key,section=ctl["id"].split(":")
+    assert ctl["id"].lower() not in seen
+    seen.add(ctl["id"].lower())
+    val=defaults.getint(section,key)
+    assert legacy.getint(section,key)==val
+    opt=ctl["valueOptions"]
+    assert opt["sourceType"] in ("ModSettingBool","ModSettingInt")
+    if ctl["type"]=="slider":
+        assert opt["min"]<=val<=opt["max"] and opt["step"]>0
+    elif ctl["type"]=="stepper":
+        assert 0<=val<len(opt["options"])
+    elif ctl["type"]=="switcher":assert val in (0,1)
+    else:raise AssertionError(ctl)
+assert len(seen)==16
+assert defaults.getint("Main","iHeightPercent")==75
+assert defaults.getint("Main","iWidthPercent")==90
+assert defaults.getint("Main","iColorPalette")==0
+assert defaults.getint("DeathDrops","bDropEnemyWeapons")==0
+assert not (root/"res/MCM/Settings").exists()
+print(f"Validated {len(seen)} MCM controls, defaults and legacy overrides.")
