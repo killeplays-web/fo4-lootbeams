@@ -150,7 +150,7 @@ void loop(){
             auto now=Clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;
             auto ui=RE::UI::GetSingleton();auto player=RE::PlayerCharacter::GetSingleton();
             if(!ui||!player||!player->GetParentCell()||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
-                visual::clear();snapshot.clear();lastScan=now-1s;return;
+                visual::clear();visual::weaponAnchors.clear();snapshot.clear();lastScan=now-1s;return;
             }
             if(ui->menuMode>0){lastScan=now-1s;lastConfig=now-2s;return;}
             if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;lastScan=now-1s;}}
@@ -168,10 +168,10 @@ void message(F4SE::MessagingInterface::Message* m){
         if(!started.exchange(true))std::thread(loop).detach();
         break;
     case F4SE::MessagingInterface::kPreLoadGame:
-        active=false;visual::clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
+        active=false;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        visual::clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
+        visual::clear();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
     default:break;
     }
 }

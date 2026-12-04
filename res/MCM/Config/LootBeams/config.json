@@ -218,6 +218,18 @@
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
+        },
+        {
+          "id": "iDropImpulse:DeathDrops",
+          "text": "Death drop launch force",
+          "help": "Small upward and outward physics impulse on original dropped weapons. 0 disables impulse. Higher values can scatter loot too far.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 20,
+            "step": 1
+          }
         }
       ]
     }

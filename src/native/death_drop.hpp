@@ -22,14 +22,43 @@ struct Entry { RE::ObjectRefHandle handle; Clock::time_point due; Clock::time_po
 inline std::unordered_map<std::uint32_t,Clock::time_point> dying;
 inline std::unordered_map<std::uint32_t,Entry> pending;
 inline std::vector<RE::ObjectRefHandle> droppedHandles;
+struct Launch {RE::ObjectRefHandle handle;float x,y;Clock::time_point due,expires;};
+inline std::vector<Launch> launches;
+inline unsigned impulseStrength=8;
+inline void tickLaunches(){
+    auto now=Clock::now();unsigned budget=4;
+    for(auto it=launches.begin();it!=launches.end();){
+        if(now>=it->expires){it=launches.erase(it);continue;}
+        if(now<it->due||!budget){++it;continue;}
+        auto ref=it->handle.get();
+        if(!ref||ref->IsDeleted()||ref->IsDisabled()||!ref->GetParentCell()){it=launches.erase(it);continue;}
+        auto root=ref->Get3D();
+        if(!root||!root->parent){++it;continue;}
+        auto collision=RE::bhkUtilFunctions::FindFirstCollisionObject(root);
+        if(!collision||!collision->GetBody()){++it;continue;}
+        auto vm=RE::BSScript::Internal::VirtualMachine::GetSingleton();
+        if(!vm){++it;continue;}
+        RE::BSScript::IVirtualMachine* api=vm;
+        auto& policy=api->GetObjectHandlePolicy();
+        auto handle=policy.GetHandleForObject(static_cast<std::uint32_t>(RE::TESObjectREFR::FORM_ID),ref.get());
+        if(handle==policy.EmptyHandle()){++it;continue;}
+        // Engine-native ObjectReference.ApplyHavokImpulse; no raw physics writes.
+        // One attempt only, predominantly upward with a small outward component.
+        bool accepted=api->DispatchMethodCall(handle,RE::BSFixedString("ObjectReference"),RE::BSFixedString("ApplyHavokImpulse"),RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{},it->x,it->y,0.94f,static_cast<float>(impulseStrength));
+        REX::INFO("Death drop impulse {:08X}: {}",it->handle.get_handle(),accepted?"queued":"rejected");
+        --budget;it=launches.erase(it);
+    }
+}
 inline std::unordered_map<std::uint32_t,Clock::time_point> processed;
 // All maps and inventory operations belong to the F4SE main task thread.
 inline void clear(){
-    session=false; ++epoch; dying.clear();pending.clear();processed.clear();droppedHandles.clear();
+    session=false; ++epoch; dying.clear();pending.clear();processed.clear();droppedHandles.clear();launches.clear();
 }
 inline void loadConfig(const settings::Values& values){
+ impulseStrength=settings::number(values,"deathdrops:iDropImpulse",8,0,20);
  bool on=settings::number(values,"deathdrops:bDropEnemyWeapons",0,0,1)!=0;
- if(enabled.exchange(on)!=on){++epoch;dying.clear();pending.clear();}
+ if(enabled.exchange(on)!=on){++epoch;dying.clear();pending.clear();launches.clear();}
+ if(!impulseStrength)launches.clear();
  REX::INFO("Enemy weapon drops: {}",on?"enabled (experimental)":"disabled");
 }
 inline void begin(const settings::Values& values){clear();loadConfig(values);session=true;}
@@ -72,8 +101,11 @@ inline void drop(RE::Actor& actor){
         // impulse that could send legendary weapons through level geometry.
         auto loc=actor.GetPosition();
         float a=static_cast<float>(dropped)*2.39996323f;
-        float r=12.f+4.f*static_cast<float>(dropped%4);
-        loc.x+=r*std::cos(a);loc.y+=r*std::sin(a);loc.z+=32.f;
+        float r=18.f+5.f*static_cast<float>(dropped%4);
+        auto body=actor.Get3D();
+        if(body&&std::isfinite(body->worldBound.center.z)&&std::abs(body->worldBound.center.z-loc.z)<100.f)
+            loc.z=std::max(loc.z,body->worldBound.center.z);
+        loc.x+=r*std::cos(a);loc.y+=r*std::sin(a);loc.z+=48.f;
         request.dropLoc=&loc;
         auto result=actor.RemoveItem(request);
         auto after=actor.GetInventoryObjectCount(c->base);
@@ -83,12 +115,14 @@ inline void drop(RE::Actor& actor){
         }
         ++dropped;
         if(droppedHandles.size()<128)droppedHandles.push_back(result);
+        if(impulseStrength&&launches.size()<128){auto now=Clock::now();launches.push_back({result,.24f*std::cos(a),.24f*std::sin(a),now+50ms,now+1500ms});}
         REX::INFO("Death drop {:08X}: original stack {} x{}, new handle {:08X}",c->base->GetFormID(),c->index,c->count,result.get_handle());
     }
     if(dropped)REX::INFO("Death drop: {} weapon stacks from {:08X}",dropped,actor.GetFormID());
 }
 inline void tick(){
     if(!session||!enabled)return;
+    tickLaunches();
     auto now=Clock::now();
     std::erase_if(dying,[&](auto& e){return e.second<now;});
     std::erase_if(processed,[&](auto& e){return e.second<now;});
