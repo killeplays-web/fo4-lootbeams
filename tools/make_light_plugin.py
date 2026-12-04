@@ -12,7 +12,12 @@ LIGHT, CELL, REF = 0x800, 0x801, 0x802
 BEAM_BASE = 0x809
 BEAM_REF = 0x810
 SLOTS_PER_TIER = 8
-NEXT_ID = BEAM_REF + 6*SLOTS_PER_TIER
+MODEL_COUNT=21
+EXTRA_BASE=0x840
+EXTRA_REF=0x850
+def base_id(tier):return BEAM_BASE+tier if tier<6 else EXTRA_BASE+tier-6
+def ref_id(tier,slot):return BEAM_REF+tier*SLOTS_PER_TIER+slot if tier<6 else EXTRA_REF+(tier-6)*SLOTS_PER_TIER+slot
+NEXT_ID = EXTRA_REF + (MODEL_COUNT-6)*SLOTS_PER_TIER
 
 ESL_FLAG = 0x200
 REFR_PERSISTENT = 0x400
@@ -75,22 +80,22 @@ def build():
         lights.append(record("LIGH",0,bid,[sub("EDID",zstr(f"LB_Light{i}")),sub("OBND",struct.pack("<6h",-8,-8,-8,8,8,8)),sub("DATA",light_data()),sub("FNAM",struct.pack("<f",.5))]))
         refs.append(record("REFR",REFR_PERSISTENT|REFR_INITIALLY_DISABLED,rid,[sub("EDID",zstr(f"LB_Ref{i}")),sub("NAME",struct.pack("<I",bid)),sub("DATA",struct.pack("<6f",0,0,0,0,0,0))]))
     beam_bases=[]
-    for tier in range(6):
-        bid=BEAM_BASE+tier
+    for tier in range(MODEL_COUNT):
+        bid=base_id(tier)
         beam_bases.append(record("MSTT",0x200,bid,[
             sub("EDID",zstr(f"LB_BeamBase{tier}")),
-            sub("OBND",struct.pack("<6h",-40,-40,0,40,40,180)),
+            sub("OBND",struct.pack("<6h",-40,-40,0,40,40,240)),
             sub("MODL",zstr(f"Effects\\LootBeams\\PlacedTier{tier}.nif")),
             sub("DATA",b"\x00")]))
         for slot in range(SLOTS_PER_TIER):
-            rid=BEAM_REF+tier*SLOTS_PER_TIER+slot
+            rid=ref_id(tier,slot)
             refs.append(record("REFR",REFR_PERSISTENT|REFR_INITIALLY_DISABLED,rid,[
                 sub("EDID",zstr(f"LB_BeamRef{tier}_{slot}")),
                 sub("NAME",struct.pack("<I",bid)),
                 sub("DATA",struct.pack("<6f",0,0,0,0,0,0))]))
     cell=record("CELL",0,CELL,[sub("EDID",zstr("LB_HoldingCell")),sub("DATA",struct.pack("<H",CELL_INTERIOR|CELL_HIDDEN_FROM_LIST))])
     groups=[group("LIGH",0,lights),group("MSTT",0,beam_bases),group("CELL",0,[group(CELL%10,2,[group((CELL//10)%10,3,[cell,group(CELL,6,[group(CELL,8,refs)])])])])]
-    return record("TES4",ESL_FLAG,0,[sub("HEDR",struct.pack("<fII",1.,15+1+6+6*SLOTS_PER_TIER,NEXT_ID)),sub("CNAM",zstr("LootBeams")),sub("SNAM",zstr("Four initially disabled pooled loot lights")),sub("INCC",struct.pack("<I",1))])+b"".join(groups)
+    return record("TES4",ESL_FLAG,0,[sub("HEDR",struct.pack("<fII",1.,15+1+MODEL_COUNT+MODEL_COUNT*SLOTS_PER_TIER,NEXT_ID)),sub("CNAM",zstr("LootBeams")),sub("SNAM",zstr("Four initially disabled pooled loot lights")),sub("INCC",struct.pack("<I",1))])+b"".join(groups)
 EXPECTED_SUBS = {
     "TES4": ["HEDR", "CNAM", "SNAM", "INCC"],
     "LIGH": ["EDID", "OBND", "DATA", "FNAM"],
@@ -152,16 +157,16 @@ def main():
     data=build();found=[];groups=[]
     p=parse_record(data,0,len(data),found)
     while p<len(data):p=parse_group(data,p,len(data),[],found,groups)
-    assert len(found)==10+6+6*SLOTS_PER_TIER and len(groups)==7
+    assert len(found)==10+MODEL_COUNT+MODEL_COUNT*SLOTS_PER_TIER and len(groups)==7
     assert len({r[2] for r in found})==len(found)
     assert struct.unpack("<fII",found[0][3]["HEDR"])[1]==len(found)-1+len(groups)
     lights={r[2] for r in found if r[0]=="LIGH"}
     bases={r[2] for r in found if r[0]=="MSTT"}
     refs=[r for r in found if r[0]=="REFR"]
-    assert len(lights)==4 and len(bases)==6 and len(refs)==4+6*SLOTS_PER_TIER
+    assert len(lights)==4 and len(bases)==MODEL_COUNT and len(refs)==4+MODEL_COUNT*SLOTS_PER_TIER
     assert all(r[1]&0xC00==0xC00 and struct.unpack("<I",r[3]["NAME"])[0] in lights|bases for r in refs)
-    for i in range(6):assert sum(struct.unpack("<I",r[3]["NAME"])[0]==BEAM_BASE+i for r in refs)==SLOTS_PER_TIER
+    for i in range(MODEL_COUNT):assert sum(struct.unpack("<I",r[3]["NAME"])[0]==base_id(i) for r in refs)==SLOTS_PER_TIER
     os.makedirs(os.path.dirname(OUT),exist_ok=True)
     with open(OUT,"wb") as f:f.write(data)
-    print("Four lights and 48 native beam references; ESL-flagged ESP validated")
+    print("Four lights and 168 native beam references; ESL-flagged ESP validated")
 if __name__=="__main__":main()

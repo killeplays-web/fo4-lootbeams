@@ -135,6 +135,7 @@ void scan(){
     static auto lastLog=std::chrono::steady_clock::time_point{};
     if(visual::debugLog&&nowTime-lastLog>10s){lastLog=nowTime;REX::INFO("Scan summary: {} candidates, {} selected, nearest {:.0f}, {} tracked drops",found.size(),snapshot.size(),snapshot.empty()?-1.f:snapshot.front().candidate.distance,recentDrops.size());}
 }
+settings::Values currentSettings;
 void loop(){
     for(;;){
         std::this_thread::sleep_for(16ms);
@@ -145,13 +146,14 @@ void loop(){
             struct Reset{~Reset(){queued=false;}} reset;
             if(!active.load())return;
             using Clock=std::chrono::steady_clock;
-            static auto last=Clock::now(),lastScan=last-1s;
+            static auto last=Clock::now(),lastScan=last-1s,lastConfig=last-2s;
             auto now=Clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;
             auto ui=RE::UI::GetSingleton();auto player=RE::PlayerCharacter::GetSingleton();
             if(!ui||!player||!player->GetParentCell()||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
                 visual::clear();snapshot.clear();lastScan=now-1s;return;
             }
-            if(ui->menuMode>0){lastScan=now-1s;return;}
+            if(ui->menuMode>0){lastScan=now-1s;lastConfig=now-2s;return;}
+            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){visual::clear();currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;lastScan=now-1s;}}
             if(now-lastScan>=250ms){scan();lastScan=now;}
             visual::tick(snapshot,dt);
         });
@@ -169,7 +171,7 @@ void message(F4SE::MessagingInterface::Message* m){
         active=false;visual::clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        visual::clear();visual::loadConfig();radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin();active=true;break;
+        visual::clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
     default:break;
     }
 }

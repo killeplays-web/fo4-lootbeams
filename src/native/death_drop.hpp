@@ -1,5 +1,6 @@
 #pragma once
 #include <RE/Fallout.h>
+#include "lootbeams/settings.hpp"
 #include <F4SE/F4SE.h>
 #include <atomic>
 #include <chrono>
@@ -26,23 +27,12 @@ inline std::unordered_map<std::uint32_t,Clock::time_point> processed;
 inline void clear(){
     session=false; ++epoch; dying.clear();pending.clear();processed.clear();droppedHandles.clear();
 }
-inline void loadConfig(){
-    bool on=false;
-    std::ifstream file("Data/F4SE/Plugins/LootBeams.ini");
-    for(std::string line;std::getline(file,line);){
-        auto comment=line.find_first_of(";#");
-        if(comment!=std::string::npos)line.resize(comment);
-        auto eq=line.find('=');
-        if(eq==std::string::npos)continue;
-        auto key=line.substr(0,eq),value=line.substr(eq+1);
-        auto trim=[](std::string& s){auto a=s.find_first_not_of(" \t\r");if(a==std::string::npos){s.clear();return;}s=s.substr(a,s.find_last_not_of(" \t\r")-a+1);};
-        trim(key);trim(value);
-        if(key=="bDropEnemyWeapons")on=value=="1";
-    }
-    enabled=on;
-    REX::INFO("Enemy weapon drops: {}",on?"enabled (experimental)":"disabled");
+inline void loadConfig(const settings::Values& values){
+ bool on=settings::number(values,"deathdrops:bDropEnemyWeapons",0,0,1)!=0;
+ if(enabled.exchange(on)!=on){++epoch;dying.clear();pending.clear();}
+ REX::INFO("Enemy weapon drops: {}",on?"enabled (experimental)":"disabled");
 }
-inline void begin(){clear();loadConfig();session=true;}
+inline void begin(const settings::Values& values){clear();loadConfig(values);session=true;}
 struct StackChoice { RE::TESBoundObject* base; std::uint32_t index; std::uint32_t count; };
 inline std::optional<StackChoice> choose(RE::Actor& actor,const std::unordered_set<RE::TESBoundObject*>& skipped){
     auto list=actor.inventoryList;

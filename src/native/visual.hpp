@@ -2,6 +2,7 @@
 #include <RE/Fallout.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/core.hpp"
+#include "lootbeams/settings.hpp"
 #include <array>
 #include <fstream>
 #include <string>
@@ -19,31 +20,31 @@ inline bool placedBackend=true;
 inline bool solidProbe=false;
 inline bool follow3D=true;
 inline float range=1800.f;
-inline void loadConfig(){
-    maxBeams=32;maxLights=4;minTier=0;enabled=true;particles=false;range=1800.f;
-    debugLog=true;worldRootBackend=false;placedBackend=true;solidProbe=false;follow3D=true;
-    std::ifstream f("Data/F4SE/Plugins/LootBeams.ini");
-    for(std::string line;std::getline(f,line);){
-        auto comment=line.find_first_of(";#");if(comment!=std::string::npos)line.resize(comment);
-        auto eq=line.find('=');if(eq==std::string::npos)continue;
-        auto key=line.substr(0,eq),value=line.substr(eq+1);
-        auto trim=[](std::string& s){auto a=s.find_first_not_of(" \t\r");if(a==std::string::npos){s.clear();return;}s=s.substr(a,s.find_last_not_of(" \t\r")-a+1);};
-        trim(key);trim(value);
-        try{
-            size_t end=0;int v=std::stoi(value,&end);if(end!=value.size())continue;
-            if(key=="bEnabled")enabled=v!=0;
-            if(key=="bParticles")particles=v!=0;
-            if(key=="bDebugLog")debugLog=v!=0;
-            if(key=="bWorldRootBackend")worldRootBackend=v!=0;
-            if(key=="bNativeBeamRefs")placedBackend=v!=0;
-            if(key=="bSolidBeamProbe")solidProbe=v!=0;
-            if(key=="bSmoothFollow")follow3D=v!=0;
-            if(key=="iMaxBeams")maxBeams=std::clamp(v,1,64);
-            if(key=="iMaxLights")maxLights=std::clamp(v,0,4);
-            if(key=="iMinimumRarity")minTier=std::clamp(v,0,4);
-            if(key=="iDistance")range=static_cast<float>(std::clamp(v,300,3000));
-        }catch(const std::exception&){}
-    }
+inline unsigned palette=0;
+inline float heightPct=75.f,widthPct=90.f,haloPct=100.f,corePct=100.f,glowPct=100.f,lightPct=100.f,lightRangePct=100.f;
+inline constexpr std::array<std::array<Color,5>,3> accessibleColors{{
+    {{{0.949020f,0.949020f,0.949020f},{0.337255f,0.705882f,0.913725f},{0.901961f,0.623529f,0.000000f},{0.000000f,0.447059f,0.698039f},{0.941176f,0.894118f,0.258824f}}},
+    {{{0.949020f,0.949020f,0.949020f},{0.337255f,0.705882f,0.913725f},{0.901961f,0.623529f,0.000000f},{0.800000f,0.474510f,0.654902f},{0.941176f,0.894118f,0.258824f}}},
+    {{{0.949020f,0.949020f,0.949020f},{0.000000f,0.619608f,0.450980f},{0.901961f,0.623529f,0.000000f},{0.835294f,0.368627f,0.000000f},{0.800000f,0.474510f,0.654902f}}}
+}};
+inline Color rarityColor(unsigned tier){return palette&&tier<5?accessibleColors[palette-1][tier]:styles[tier].color;}
+inline unsigned modelIndex(unsigned tier){return palette&&tier<5?6+(palette-1)*5+tier:tier;}
+inline void loadConfig(const settings::Values& values){
+ auto n=[&](const char* key,int fallback,int lo,int hi){return settings::number(values,std::string("main:")+key,fallback,lo,hi);};
+ enabled=n("bEnabled",1,0,1);particles=n("bParticles",0,0,1);
+ debugLog=n("bDebugLog",1,0,1);worldRootBackend=n("bWorldRootBackend",0,0,1);
+ placedBackend=n("bNativeBeamRefs",1,0,1);solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
+ maxBeams=n("iMaxBeams",32,1,40);maxLights=n("iMaxLights",4,0,4);
+ minTier=n("iMinimumRarity",0,0,4);range=static_cast<float>(n("iDistance",1800,300,3000));
+ palette=n("iColorPalette",0,0,3);
+ heightPct=static_cast<float>(n("iHeightPercent",75,50,125));
+ widthPct=static_cast<float>(n("iWidthPercent",90,50,150));
+ haloPct=static_cast<float>(n("iHaloPercent",100,0,150));
+ corePct=static_cast<float>(n("iCoreOpacity",100,0,100));
+ glowPct=static_cast<float>(n("iGlowOpacity",100,0,100));
+ lightPct=static_cast<float>(n("iLightIntensity",100,0,150));
+ lightRangePct=static_cast<float>(n("iLightRadius",100,50,150));
+ REX::INFO("Settings: height {}, width {}, palette {}, core {}, glow {}",heightPct,widthPct,palette,corePct,glowPct);
 }
 inline std::array<RE::NiPointer<RE::NiNode>,6> models;
 inline unsigned attachLogs=0, failureLogs=0, lightLogs=0;
@@ -151,7 +152,7 @@ struct Placed {
     Clock::time_point last{};
     bool seen3D=false, warned=false;
 };
-inline std::array<std::array<Placed,8>,6> placed;
+inline std::array<std::array<Placed,8>,21> placed;
 inline unsigned placedLogs=0;
 inline void offPlaced(Placed& b){
     if(b.ref&&!b.ref->IsDisabled())b.ref->Disable();
@@ -161,13 +162,13 @@ inline void initPlaced(){
     auto data=RE::TESDataHandler::GetSingleton();if(!data)return;
     unsigned count=0;
     for(unsigned tier=0;tier<placed.size();++tier){
-        auto base=data->LookupForm(0x809+tier,"LootBeams.esp");
+        auto base=data->LookupForm(tier<6?0x809+tier:0x840+tier-6,"LootBeams.esp");
         for(unsigned i=0;i<placed[tier].size();++i){
-            auto ref=data->LookupForm<RE::TESObjectREFR>(0x810+tier*8+i,"LootBeams.esp");
+            auto ref=data->LookupForm<RE::TESObjectREFR>(tier<6?0x810+tier*8+i:0x850+(tier-6)*8+i,"LootBeams.esp");
             if(ref&&base&&ref->GetObjectReference()==base){placed[tier][i].ref=ref;++count;}
         }
     }
-    REX::INFO("Native beam pool: {} / 48 references (requires updated ESP)",count);
+    REX::INFO("Native beam pool: {} / 168 references (requires updated ESP)",count);
 }
 inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 p,RE::NiPoint3 eye,Vec3 cameraRight,float phase,float fade){
     auto cell=item.GetParentCell();if(!b.ref||!cell)return false;
@@ -207,16 +208,36 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             want.rotate.entry[1]={0,1,0,0};
             want.rotate.entry[2]={0,0,1,0};
             want.translate=p;
-            want.scale=std::max(.85f,fade);
+            want.scale=(solidProbe?1.f:heightPct/75.f)*std::max(.85f,fade);
             root->local=root->parent->world.Invert()*want;
             if(auto node=root->IsNode()){
                 unsigned i=0;
                 for(auto& child:node->children){
                     if(!child)continue;
+                    if(i<3&&!solidProbe){
+                        float z=heightPct/75.f;
+                        float xy=i==2?haloPct/100.f/z:widthPct/90.f/z;
+                        // Geometry-only diagonal matrix, no inverse or collision.
+                        // Conservative model bounds avoid edge clipping at max width.
+                        child->local.rotate.entry[0]={xy,0,0,0};
+                        child->local.rotate.entry[1]={0,xy,0,0};
+                        child->local.rotate.entry[2]={0,0,1,0};
+                        child->SetAppCulled(i==2?haloPct==0.f:i==0?corePct==0.f:glowPct==0.f);
+                        if(auto geom=child->IsGeometry()){
+                            geom->modelBound.fRadius=std::max(geom->modelBound.fRadius,i==2?40.f:120.f);
+                            // These settings are global, so shared LootBeams-only
+                            // shader properties intentionally receive identical values.
+                            for(auto& prop:geom->properties){
+                                auto shader=netimmerse_cast<RE::BSShaderProperty*>(prop.get());
+                                if(shader&&shader->material&&shader->material->GetType()==RE::BSShaderMaterial::Type::kEffect)
+                                    shader->SetMaterialAlpha(i==0?corePct/100.f:i==1?glowPct/100.f:1.f);
+                            }
+                        }
+                    }
                     if(i>=3 && !solidProbe){
                         child->SetAppCulled(!particles);
                         float t=std::fmod(phase*.42f+float(i)*.31f,1.f);
-                        child->local.translate={std::sin(phase*1.7f+i)*3.f,0.f,8.f+t*styles[tier].height*.80f};
+                        child->local.translate={std::sin(phase*1.7f+i)*3.f,0.f,6.f+t*styles[tier].height*.60f};
                         child->local.scale=std::max(.05f,std::sin(t*3.14159265f));
                     }
                     ++i;
@@ -279,8 +300,8 @@ inline void setLight(Light& l,Key key,unsigned tier,RE::TESObjectREFR& item,RE::
     if(l.key!=key||l.tier!=tier||l.cell!=cell||l.ref->IsDisabled()){
         off(l);
         const auto& s=styles[tier];
-        l.base->data.color=color(s.color);l.base->data.radius=static_cast<unsigned>(s.lightRadius*1.65f);
-        l.base->fade=std::min(1.4f,s.lightStrength*1.8f);
+        l.base->data.color=color(rarityColor(tier));l.base->data.radius=static_cast<unsigned>(s.lightRadius*1.65f*lightRangePct/100.f);
+        l.base->fade=std::min(2.f,s.lightStrength*1.8f*lightPct/100.f);
         std::uint32_t target=0;RE::NiPoint3 rot{};
         static REL::Relocation<Move> move{REL::ID(2254251)};
         move(l.ref,&target,cell,cell->IsInterior()?nullptr:cell->worldSpace,&pos,&rot);
@@ -367,7 +388,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(!std::isfinite(d)||d>=range)continue;
         auto bp=p;float fade=distanceFade(d,range*.76f,range);
         if(placedBackend){
-            auto& group=placed[solidProbe?5:tier];
+            auto& group=placed[solidProbe?5:modelIndex(tier)];
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[](auto& b){return b.ref&&!b.key;});
             if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade))keep.insert(s.candidate.key);
@@ -385,7 +406,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(!keep.contains(it->first)){detach(it->second);it=beams.erase(it);}else ++it;
     }
     for(auto& group:placed)for(auto& b:group)if(b.key&&!keep.contains(b.key))offPlaced(b);
-    auto keys=select(candidates,maxLights,std::min(range,850.f),true);
+    auto keys=select(candidates,lightPct>0.f?maxLights:0,std::min(range,850.f),true);
     for(auto& l:lights)if(l.key&&std::find(keys.begin(),keys.end(),l.key)==keys.end())off(l);
     for(auto key:keys){
         auto item=std::find_if(live.begin(),live.end(),[&](auto& v){return v.key==key;});

@@ -10,6 +10,16 @@ STYLES=[((.92,.94,1),140,2.5,8),((.20,1,.20),150,2.6,9),((.18,.45,1),160,2.7,10)
 CORE_ALPHA=(.38,.40,.42,.44,.46,.46)
 GLOW_ALPHA=(.055,.06,.065,.07,.08,.08)
 GLOW_WIDTH=2.4
+STYLES=[(c,h*.75,w*.90,halo) for c,h,w,halo in STYLES]
+PALETTES=[["F2F2F2","56B4E9","E69F00","0072B2","F0E442"],["F2F2F2","56B4E9","E69F00","CC79A7","F0E442"],["F2F2F2","009E73","E69F00","D55E00","CC79A7"]]
+for palette in PALETTES:
+    for tier,hexcolor in enumerate(palette):
+        c=tuple(int(hexcolor[i:i+2],16)/255 for i in (0,2,4))
+        _,h,w,halo=STYLES[tier]
+        STYLES.append((c,h,w,halo))
+CORE_ALPHA=CORE_ALPHA+CORE_ALPHA[:5]*len(PALETTES)
+GLOW_ALPHA=GLOW_ALPHA+GLOW_ALPHA[:5]*len(PALETTES)
+assert len(STYLES)==21
 def write_dds(path, levels):
     """Uncompressed 32-bit A8R8G8B8 DDS with a full mip chain. levels: list of RGBA images."""
     w, h = levels[0].size
@@ -469,5 +479,5 @@ def main():
         if i==5:write_bgem(i,"Probe","Beam",2.0,opaque=True)
         data=build_nif(i,placed=True);check_nif(data)
         with open(os.path.join(NIF_OUT,f"PlacedTier{i}.nif"),"wb") as out:out.write(data)
-    print("12 meshes, 30 colored DDS textures and 37 BGEMs generated and structurally checked")
+    print(f"{len(STYLES)*2} meshes, {len(STYLES)*5} DDS textures and {len(STYLES)*6+1} BGEMs generated and structurally checked")
 if __name__=="__main__":main()

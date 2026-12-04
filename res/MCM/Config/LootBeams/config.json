@@ -1,0 +1,216 @@
+{
+  "modName": "LootBeams",
+  "displayName": "Loot Beams",
+  "minMcmVersion": 2,
+  "pluginRequirements": [
+    "LootBeams.esp"
+  ],
+  "content": [
+    {
+      "type": "section",
+      "text": "Appearance"
+    },
+    {
+      "id": "bEnabled:Main",
+      "text": "Enabled",
+      "help": "Enable loot markers and illumination.",
+      "type": "switcher",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "id": "iHeightPercent:Main",
+      "text": "Beam height (%)",
+      "help": "Relative to v0.1.6. Default 75%.",
+      "type": "slider",
+      "valueOptions": {
+        "sourceType": "ModSettingInt",
+        "min": 50,
+        "max": 125,
+        "step": 5
+      }
+    },
+    {
+      "id": "iWidthPercent:Main",
+      "text": "Beam width (%)",
+      "help": "Relative to v0.1.6. Default 90%.",
+      "type": "slider",
+      "valueOptions": {
+        "sourceType": "ModSettingInt",
+        "min": 50,
+        "max": 150,
+        "step": 5
+      }
+    },
+    {
+      "id": "iCoreOpacity:Main",
+      "text": "Core opacity (%)",
+      "help": "Multiplier of original texture opacity (38-46% per card).",
+      "type": "slider",
+      "valueOptions": {
+        "sourceType": "ModSettingInt",
+        "min": 0,
+        "max": 100,
+        "step": 5
+      }
+    },
+    {
+      "id": "iGlowOpacity:Main",
+      "text": "Outer glow (%)",
+      "help": "Multiplier of original outer glow (5.5-8% per card).",
+      "type": "slider",
+      "valueOptions": {
+        "sourceType": "ModSettingInt",
+        "min": 0,
+        "max": 100,
+        "step": 5
+      }
+    },
+    {
+      "id": "iHaloPercent:Main",
+      "text": "Halo radius (%)",
+      "help": "0 disables the halo.",
+      "type": "slider",
+      "valueOptions": {
+        "sourceType": "ModSettingInt",
+        "min": 0,
+        "max": 150,
+        "step": 10
+      }
+    },
+    {
+      "id": "bParticles:Main",
+      "text": "Particles",
+      "help": "Two optional motes.",
+      "type": "switcher",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "type": "section",
+      "text": "Accessibility"
+    },
+    {
+      "id": "iColorPalette:Main",
+      "text": "Color vision palette",
+      "help": "Alternative color palettes also change illumination.",
+      "type": "stepper",
+      "valueOptions": {
+        "sourceType": "ModSettingInt",
+        "options": [
+          "Original",
+          "Protanopia",
+          "Deuteranopia",
+          "Tritanopia"
+        ]
+      }
+    },
+    {
+      "id": "iMinimumRarity:Main",
+      "text": "Minimum rarity",
+      "help": "Lowest displayed rarity.",
+      "type": "stepper",
+      "valueOptions": {
+        "sourceType": "ModSettingInt",
+        "options": [
+          "Common",
+          "Uncommon",
+          "Rare",
+          "Epic",
+          "Legendary"
+        ]
+      }
+    }
+  ],
+  "pages": [
+    {
+      "pageDisplayName": "Lighting & Performance",
+      "content": [
+        {
+          "type": "section",
+          "text": "Lighting"
+        },
+        {
+          "id": "iMaxLights:Main",
+          "text": "Maximum lights",
+          "help": "0 disables environmental lights.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 4,
+            "step": 1
+          }
+        },
+        {
+          "id": "iLightIntensity:Main",
+          "text": "Light intensity (%)",
+          "help": "Relative to the existing light intensity.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 150,
+            "step": 10
+          }
+        },
+        {
+          "id": "iLightRadius:Main",
+          "text": "Light radius (%)",
+          "help": "Relative to the existing light range.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 50,
+            "max": 150,
+            "step": 10
+          }
+        },
+        {
+          "type": "section",
+          "text": "Performance"
+        },
+        {
+          "id": "iDistance:Main",
+          "text": "Draw distance",
+          "help": "Game units.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 300,
+            "max": 3000,
+            "step": 100
+          }
+        },
+        {
+          "id": "iMaxBeams:Main",
+          "text": "Maximum beams",
+          "help": "Eight slots per rarity, maximum 40 active normal beams.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 1,
+            "max": 40,
+            "step": 1
+          }
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Gameplay",
+      "content": [
+        {
+          "id": "bDropEnemyWeapons:DeathDrops",
+          "text": "Enemy weapon drops",
+          "help": "Experimental. Drops original remaining weapon stacks, including legendaries.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        }
+      ]
+    }
+  ]
+}
