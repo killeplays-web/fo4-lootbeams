@@ -5,6 +5,7 @@
 #include "lootbeams/anchor.hpp"
 #include "lootbeams/surface.hpp"
 #include <cstring>
+#include <atomic>
 #include "lootbeams/settings.hpp"
 #include <array>
 #include <fstream>
@@ -210,7 +211,7 @@ inline void styleBeam(RE::NiAVObject* root,unsigned tier,float phase,bool probe)
                             }
                         }
                     }
-                    if(i>=3 && !solidProbe){
+                    if(i>=3 && !probe){
                         child->SetAppCulled(!particles);
                         float t=std::fmod(phase*.42f+float(i)*.31f,1.f);
                         child->local.translate={std::sin(phase*1.7f+i)*3.f,0.f,6.f+t*styles[tier].height*.60f};

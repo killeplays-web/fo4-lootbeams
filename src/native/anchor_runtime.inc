@@ -45,7 +45,7 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj,RE::NiPoin
     return RE::NiPoint3{point->x,point->y,point->z};
 }
 
-// Included inside lootbeams::visual after center(). No renderer-buffer reads.
+// Included inside lootbeams::visual after center().
 struct AnchorState {
     std::uintptr_t rootID=0,shapeID=0;
     RE::TESFormID formID=0;
@@ -72,6 +72,18 @@ inline RE::NiAVObject* resolveAnchor(RE::NiAVObject& root,const std::vector<unsi
     }
     return obj;
 }
+inline std::optional<RE::NiTransform> anchorRelative(RE::NiAVObject& root,RE::NiAVObject& shape){
+    RE::NiTransform relative=RE::NiTransform::IDENTITY;
+    RE::NiAVObject* obj=&shape;
+    unsigned depth=0;
+    while(obj!=&root){
+        if(!obj||depth++>=16||!validTransform(obj->local))return {};
+        relative=obj->local*relative;
+        obj=obj->parent;
+    }
+    if(!validTransform(relative))return {};
+    return relative;
+}
 inline std::string anchorName(RE::NiAVObject& obj){
     auto n=obj.name.c_str();return n?std::string(n):std::string{};
 }
@@ -87,9 +99,10 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         auto obj=resolveAnchor(root,a.path);
         if(obj&&reinterpret_cast<std::uintptr_t>(obj)==a.shapeID){
             // Shape-local point, current transform; no lagging world filter.
-            if(validTransform(obj->world)){
-                auto p=obj->world*a.local;
-                if(finite({p.x,p.y,p.z}))return p;
+            if(auto relative=anchorRelative(root,*obj)){
+                auto local=*relative*a.local;
+                auto p=root.world*local;
+                if(finite({p.x,p.y,p.z})){a.rootLocal=local;a.fallbackValid=true;return p;}
             }
             if(a.fallbackValid)return root.world*a.rootLocal;
             return center(root,item);
@@ -103,17 +116,17 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         std::vector<unsigned> path;unsigned budget=256;
         const auto inv=root.world.Invert();
         auto visit=[&](auto&& self,RE::NiAVObject* obj,const std::string& parent,unsigned depth)->void{
-            if(!obj||!budget||depth>12)return;
+            if(!obj||!budget||depth>12||(obj!=&root&&isOwnedArtRoot(obj)))return;
             --budget;
             const auto name=anchorName(*obj);
             const bool explicitAnchor=anchoring::explicitName(name);
             if(obj->GetAppCulled()&&!explicitAnchor)return;
-            if(validTransform(obj->world)){
+            if(auto relative=anchorRelative(root,*obj)){
                 auto geo=obj->IsGeometry();
                 if(explicitAnchor||geo){
                     RE::NiPoint3 point{};float radius=0.f;
-                    if(!explicitAnchor){point=geo->modelBound.center;radius=geo->modelBound.fRadius*std::abs(obj->world.scale/root.world.scale);}
-                    auto p=inv*(obj->world*point);
+                    if(!explicitAnchor){point=geo->modelBound.center;radius=geo->modelBound.fRadius*std::abs(relative->scale);}
+                    auto p=*relative*point;
                     if(finite({p.x,p.y,p.z})&&length({p.x,p.y,p.z})<1024.f&&
                         (explicitAnchor||(std::isfinite(radius)&&radius>.01f&&radius<=1024.f))){
                         scores.push_back({{p.x,p.y,p.z},radius,name,parent,explicitAnchor});
@@ -136,9 +149,11 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
             bool triangle=false;
             if(!score.explicitAnchor)if(auto point=triangleAnchor(*choice.obj,choice.point)){choice.point=*point;triangle=true;}
             a.shapeID=reinterpret_cast<std::uintptr_t>(choice.obj);a.path=std::move(choice.path);a.local=choice.point;
-            a.rootLocal=inv*(choice.obj->world*a.local);a.fallbackValid=true;a.valid=true;
+            auto relative=anchorRelative(root,*choice.obj);
+            if(!relative)return center(root,item);
+            a.rootLocal=*relative*a.local;a.fallbackValid=true;a.valid=true;
             if(debugLog&&anchorLogs++<80)REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",item.GetFormID(),score.name,score.parent,a.local.x,a.local.y,a.local.z,score.radius,score.explicitAnchor?" explicit":triangle?" triangle":" bounds fallback");
-            return choice.obj->world*a.local;
+            return root.world*a.rootLocal;
         }
         if(!a.fallbackValid){
             a.rootLocal=inv*center(root,item);
