@@ -11,6 +11,9 @@ struct ArtSlot {
     RE::NiPoint3 anchorLocal{};
     float visualScale=1.f;
     bool ready=false,failed=false,anchorValid=false,hookLogged=false;
+    RE::NiAVObject* sceneRoot=nullptr;
+    std::array<float,7> lastStyle{};
+    bool styleReady=false;
 };
 inline std::unordered_map<Key,ArtSlot> arts;
 enum class ArtResult { pending, ready, fallback };
@@ -62,6 +65,112 @@ inline bool correctArtPosition(ArtSlot& a,RE::NiAVObject& weapon,RE::NiAVObject&
     root.local=local;
     return true;
 }
+// Late scene propagation: only registered engine-owned beam clones participate.
+using SceneWorldFn=void(*)(RE::NiAVObject*,RE::NiUpdateData*);
+inline std::atomic<SceneWorldFn> originalSceneWorld{nullptr};
+struct SceneAnchor {
+    RE::NiPointer<RE::NiAVObject> hold;
+    std::uintptr_t weapon=0;
+    RE::NiPoint3 local{};
+    float scale=1.f;
+};
+inline std::shared_mutex sceneMutex;
+inline std::unordered_map<RE::NiAVObject*,SceneAnchor> sceneAnchors;
+inline std::array<std::atomic_uint64_t,16> sceneFilter{};
+inline std::atomic_uint sceneHits{0},sceneTaskHits{0},sceneMisses{0};
+inline thread_local bool explicitSceneUpdate=false;
+inline unsigned sceneBucket(RE::NiAVObject* node){
+    auto bits=reinterpret_cast<std::uintptr_t>(node)>>4;
+    return static_cast<unsigned>((bits^(bits>>10)^(bits>>20))&1023);
+}
+inline bool descendantParent(RE::NiAVObject& root,std::uintptr_t weapon){
+    unsigned depth=0;
+    for(auto p=root.parent;p&&depth++<32;p=p->parent)
+        if(reinterpret_cast<std::uintptr_t>(p)==weapon)return true;
+    return false;
+}
+inline void sceneWorldHook(RE::NiAVObject* root,RE::NiUpdateData* data){
+    const auto bucket=sceneBucket(root);
+    if(sceneFilter[bucket/64].load(std::memory_order_acquire)&(std::uint64_t{1}<<(bucket%64))){
+        std::shared_lock lock(sceneMutex);
+        auto it=sceneAnchors.find(root);
+        if(it!=sceneAnchors.end()){
+            auto& a=it->second;
+            RE::NiAVObject* weapon=nullptr;
+            unsigned depth=0;
+            for(auto p=root->parent;p&&depth++<32;p=p->parent)
+                if(reinterpret_cast<std::uintptr_t>(p)==a.weapon){weapon=p;break;}
+            if(weapon&&artTransformValid(weapon->world)&&artTransformValid(root->parent->world)){
+                // Parent world transform is now current in the normal downward pass.
+                // Do not overwrite world or previousWorld: let the engine calculate both.
+                RE::NiTransform want=RE::NiTransform::IDENTITY;
+                want.translate=weapon->world*a.local;want.scale=a.scale;
+                auto local=root->parent->world.Invert()*want;
+                if(root->parent==weapon)local.translate=a.local;
+                if(artTransformValid(local)){
+                    root->local=local;
+                    if(explicitSceneUpdate)++sceneTaskHits;else ++sceneHits;
+                }else ++sceneMisses;
+            }else ++sceneMisses;
+        }
+    }
+    originalSceneWorld.load(std::memory_order_acquire)(root,data);
+}
+inline bool ensureSceneHook(RE::NiAVObject& root){
+    // Slot 0x34 is UpdateWorldData(NiUpdateData*) in the pinned CommonLibF4.
+    // Only exact supported class tables whose slot matches the base implementation.
+    // Do not hook unknown subclasses or replace a foreign detour.
+    REL::Relocation<std::uintptr_t> base{RE::NiAVObject::VTABLE[0]};
+    REL::Relocation<std::uintptr_t> node{RE::NiNode::VTABLE[0]};
+    REL::Relocation<std::uintptr_t> fade{RE::BSFadeNode::VTABLE[0]};
+    const auto actual=*reinterpret_cast<const std::uintptr_t*>(&root);
+    if(actual!=node.address()&&actual!=fade.address())return false;
+    auto entries=reinterpret_cast<const std::uintptr_t*>(actual);
+    auto expected=reinterpret_cast<const std::uintptr_t*>(base.address())[0x34];
+    if(!expected)return false;
+    const auto hook=reinterpret_cast<std::uintptr_t>(sceneWorldHook);
+    if(entries[0x34]==hook)return originalSceneWorld.load()!=nullptr;
+    if(entries[0x34]!=expected)return false;
+    auto original=originalSceneWorld.load();
+    if(original&&reinterpret_cast<std::uintptr_t>(original)!=expected)return false;
+    originalSceneWorld.store(reinterpret_cast<SceneWorldFn>(expected),std::memory_order_release);
+    if(actual==node.address())node.write_vfunc(0x34,sceneWorldHook);
+    else fade.write_vfunc(0x34,sceneWorldHook);
+    REX::INFO("Late art scene hook installed for {}",actual==node.address()?"NiNode":"BSFadeNode");
+    return true;
+}
+inline void unbindScene(ArtSlot& a){
+    if(!a.sceneRoot)return;
+    // Keep the clone alive until outside the lock; no engine calls under it.
+    RE::NiPointer<RE::NiAVObject> hold;
+    {
+        std::unique_lock lock(sceneMutex);
+        auto it=sceneAnchors.find(a.sceneRoot);
+        if(it!=sceneAnchors.end()){hold=std::move(it->second.hold);sceneAnchors.erase(it);}
+        std::array<std::uint64_t,16> mask{};
+        for(auto& [root,entry]:sceneAnchors){
+            const auto b=sceneBucket(root);mask[b/64]|=std::uint64_t{1}<<(b%64);
+        }
+        for(unsigned i=0;i<mask.size();++i)sceneFilter[i].store(mask[i],std::memory_order_release);
+    }
+    a.sceneRoot=nullptr;
+}
+inline bool bindScene(ArtSlot& a,RE::NiAVObject& root){
+    if(a.sceneRoot&&a.sceneRoot!=&root)unbindScene(a);
+    if(!lateArtSync||!descendantParent(root,a.weaponRoot)||!ensureSceneHook(root)){
+        unbindScene(a);return false;
+    }
+    {
+        std::unique_lock lock(sceneMutex);
+        auto& s=sceneAnchors[&root];
+        if(!s.hold)s.hold=RE::NiPointer<RE::NiAVObject>{&root};
+        s.weapon=a.weaponRoot;s.local=a.anchorLocal;s.scale=a.visualScale;
+        const auto b=sceneBucket(&root);
+        sceneFilter[b/64].fetch_or(std::uint64_t{1}<<(b%64),std::memory_order_release);
+    }
+    a.sceneRoot=&root;
+    return true;
+}
 inline void artPositionHook(RE::ModelReferenceEffect* effect){
     // Preserve the vanilla update for all effects, including ours. Only
     // main-game-task thread accesses the registry; no scene writes off-thread.
@@ -75,6 +184,8 @@ inline void artPositionHook(RE::ModelReferenceEffect* effect){
         auto root=art3D(effect);
         if(!ref||ref->GetFormID()!=a.weaponForm||!weapon||
            reinterpret_cast<std::uintptr_t>(weapon)!=a.weaponRoot||!root||!artAttached(effect))return;
+        // The late scene hook is the sole mod transform writer for bound clones.
+        if(a.sceneRoot==root)return;
         if(correctArtPosition(a,*weapon,*root)){
             ++artHookHits;
             // The engine's own scene pass updates world transforms.
@@ -110,6 +221,8 @@ inline bool ensureArtHook(){
     return true;
 }
 inline void finishArt(ArtSlot& a){
+    unbindScene(a);
+    a.styleReady=false;
     if(a.effect){
         // Native manager performs detach and cleanup on its own update.
         a.effect->finished=true;
@@ -153,11 +266,14 @@ inline void pruneArts(const std::unordered_set<Key>& keep,Clock::time_point now)
     }
 }
 inline bool artTransformValid(const RE::NiTransform& t){
-    return std::isfinite(t.scale)&&std::abs(t.scale)>.001f&&
-        std::isfinite(t.translate.x)&&std::isfinite(t.translate.y)&&std::isfinite(t.translate.z);
+    if(!std::isfinite(t.scale)||std::abs(t.scale)<=.001f||std::abs(t.scale)>1000.f||
+        !std::isfinite(t.translate.x)||!std::isfinite(t.translate.y)||!std::isfinite(t.translate.z))return false;
+    for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)
+        if(!std::isfinite(t.rotate.entry[i][j]))return false;
+    return true;
 }
 inline ArtResult updateArt(Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiAVObject& weapon,
-    RE::NiPoint3 p,float phase,float fade,unsigned& budget){
+    RE::NiPoint3 p,RE::NiPoint3 localAnchor,float phase,float fade,unsigned& budget){
     const unsigned model=modelIndex(tier);
     if(model>=artBases.size()||!artBases[model]||!ensureArtHook())return ArtResult::fallback;
     artTaskThread=true;
@@ -169,7 +285,7 @@ inline ArtResult updateArt(Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiA
     a.last=now;
     if(a.failed)return ArtResult::fallback;
     if(!artTransformValid(weapon.world))return ArtResult::fallback;
-    a.anchorLocal=weapon.world.Invert()*p;
+    a.anchorLocal=localAnchor;
     a.anchorValid=std::isfinite(a.anchorLocal.x)&&std::isfinite(a.anchorLocal.y)&&std::isfinite(a.anchorLocal.z);
     a.visualScale=(heightPct/75.f)*std::max(.85f,fade);
     if(a.effect&&a.effect->finished)finishArt(a);
@@ -207,11 +323,23 @@ inline ArtResult updateArt(Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiA
     if(!artTransformValid(root->parent->world)){
         finishArt(a);a.failed=true;return ArtResult::fallback;
     }
-    if(!correctArtPosition(a,weapon,*root)){
+    const bool alreadyBound=a.sceneRoot==root;
+    const bool late=bindScene(a,*root);
+    if(!late&&!correctArtPosition(a,weapon,*root)){
         finishArt(a);a.failed=true;return ArtResult::fallback;
     }
-    styleBeam(root,tier,phase,false);
-    RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();root->Update(update);
+    const std::array<float,7> style{heightPct,widthPct,haloPct,corePct,glowPct,a.visualScale,particles?1.f:0.f};
+    const bool dirty=!a.styleReady||a.lastStyle!=style||!alreadyBound||particles;
+    // Static beam geometry rides the engine scene traversal. Explicit updates
+    // are limited to initial attachment, style/fade changes and animated motes.
+    if(!late||dirty){
+        styleBeam(root,tier,phase,false);
+        RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();
+        explicitSceneUpdate=true;root->Update(update);explicitSceneUpdate=false;
+        a.lastStyle=style;a.styleReady=true;
+    }
+    if(!a.ready&&late)REX::INFO("Late art sync bound {:08X}",a.weaponForm);
+    if(!a.ready&&!late&&lateArtSync)REX::WARN("Late art sync unsupported for {:08X}; using existing native correction",a.weaponForm);
     if(!a.ready){
         a.ready=true;
         bool underWeapon=false;unsigned depth=0;
@@ -219,6 +347,6 @@ inline ArtResult updateArt(Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiA
         if(artLogs++<80)REX::INFO("Art effect ready {:08X}: attached to weapon subtree {}, anchor ({:.2f},{:.2f},{:.2f})",item.GetFormID(),underWeapon,p.x,p.y,p.z);
     }
     static Clock::time_point lastStats{};
-    if(debugLog&&now-lastStats>std::chrono::seconds(10)){lastStats=now;REX::INFO("Art synchronization: {} native corrections, {} other-thread passthroughs",artHookHits.load(),artOtherThreadHits.load());}
+    if(debugLog&&now-lastStats>std::chrono::seconds(10)){lastStats=now;REX::INFO("Art synchronization: {} early corrections, {} other-thread passthroughs, {} scene corrections, {} explicit corrections, {} invalid scene transforms",artHookHits.load(),artOtherThreadHits.load(),sceneHits.load(),sceneTaskHits.load(),sceneMisses.load());}
     return ArtResult::ready;
 }

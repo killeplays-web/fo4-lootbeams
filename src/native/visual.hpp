@@ -6,6 +6,8 @@
 #include "lootbeams/surface.hpp"
 #include <cstring>
 #include <atomic>
+#include <mutex>
+#include <shared_mutex>
 #include "lootbeams/settings.hpp"
 #include <array>
 #include <fstream>
@@ -22,6 +24,7 @@ inline bool debugLog=true;
 inline bool worldRootBackend=false;
 inline bool placedBackend=true;
 inline bool artBackend=false;
+inline bool lateArtSync=true;
 inline bool solidProbe=false;
 inline bool follow3D=true;
 inline float range=1800.f;
@@ -39,6 +42,7 @@ inline void loadConfig(const settings::Values& values){
  enabled=n("bEnabled",1,0,1);particles=n("bParticles",0,0,1);
  debugLog=n("bDebugLog",1,0,1);worldRootBackend=n("bWorldRootBackend",0,0,1);
  placedBackend=n("bNativeBeamRefs",1,0,1);artBackend=n("bNativeArtObjects",0,0,1);solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
+ lateArtSync=n("bLateArtSync",1,0,1);
  maxBeams=n("iMaxBeams",32,1,40);maxLights=n("iMaxLights",4,0,64);
  minTier=n("iMinimumRarity",0,0,4);range=static_cast<float>(n("iDistance",1800,300,3000));
  palette=n("iColorPalette",0,0,3);
@@ -455,7 +459,14 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         auto bp=p;float fade=distanceFade(d,range*.76f,range);
         bool useArt=artBackend&&!solidProbe;
         if(keep.size()<maxBeams&&useArt&&wanted.contains(s.candidate.key)){
-            const auto result=updateArt(s.candidate.key,tier,*ref,*root,p,phase+float(s.candidate.key%101)*.1f,fade,artBudget);
+            // Prefer the cached mesh-root local anchor rather than reconstructing
+            // it from separately sampled world transforms during physics motion.
+            auto localAnchor=root->world.Invert()*p;
+            if(auto it=weaponAnchors.find(s.candidate.key);it!=weaponAnchors.end()&&
+                it->second.rootID==reinterpret_cast<std::uintptr_t>(root)&&
+                it->second.formID==ref->GetFormID()&&it->second.fallbackValid)
+                localAnchor=it->second.rootLocal;
+            const auto result=updateArt(s.candidate.key,tier,*ref,*root,p,localAnchor,phase+float(s.candidate.key%101)*.1f,fade,artBudget);
             if(result!=ArtResult::fallback){keepArt.insert(s.candidate.key);keep.insert(s.candidate.key);}
         }
         if(!keepArt.contains(s.candidate.key)&&keep.size()<maxBeams&&(placedBackend||useArt)&&wanted.contains(s.candidate.key)){
