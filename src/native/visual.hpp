@@ -19,6 +19,7 @@
 
 namespace lootbeams::visual {
 using Clock=std::chrono::steady_clock;
+inline bool shineCompat=false;
 inline int lodPreset=1;
 inline unsigned styleRevision=0;
 inline unsigned maxBeams=32,maxLights=4,minTier=0;
@@ -604,7 +605,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
                 keep.insert(s.candidate.key);bp=p;fade=b.fade;
             }
         }
-        if(!maxLights||lightPct<=0.f||d>=lod::lightRange(range,lodPreset))continue;
+        if((shineCompat&&s.rating.tier==Tier::legendary)||!maxLights||lightPct<=0.f||d>=lod::lightRange(range,lodPreset))continue;
         bool lit=std::any_of(lights.begin(),lights.end(),[&](auto& l){return l.key==s.candidate.key;});
         candidates.push_back({s.candidate.key,s.rating.tier,d,lit,camera->PointInFrustum(p,48.f)});
         auto limit=lod::lightRange(range,lodPreset);

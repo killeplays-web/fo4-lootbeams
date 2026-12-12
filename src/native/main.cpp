@@ -2,6 +2,7 @@
 #include <RE/Fallout.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
+#include "lootbeams/loot.hpp"
 #include "death_drop.hpp"
 #include "visual.hpp"
 #include <atomic>
@@ -69,6 +70,7 @@ void calibrate(){
     calibration.finish();
     REX::INFO("Calibrated {} weapon base forms",count);
 }
+#include "loot_options.inc"
 void scan();
 #include "tracking.inc"
 void scan(){
@@ -85,28 +87,18 @@ void scan(){
         using Result=RE::BSContainer::ForEachResult;
         if(!ref||ref==player)return Result::kContinue;
         auto obj=ref->GetObjectReference();
-        auto w=obj?obj->As<RE::TESObjectWEAP>():nullptr;
-        if(!w||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
-        if(!weaponfilter::eligible(*w,ref->extraList.get(),false))return Result::kContinue;
+        if(!obj||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
         auto p=visual::center(*ref->Get3D(),*ref);float dist=length({p.x-at.x,p.y-at.y,p.z-at.z});
         if(!std::isfinite(dist)||dist>=radius)return Result::kContinue;
         auto h=ref->GetHandle();if(!h)return Result::kContinue;
-        auto extra=ref->extraList.get();
-        const Data* d=&w->weaponData;
-        bool hasInstance=false;
-        if(extra){
-            auto instance=extra->GetByType<RE::ExtraInstanceData>();
-            // Verify base identity before reading the weapon-specific data layout.
-            if(instance && instance->base==w && instance->data){
-                d=static_cast<const Data*>(instance->data.get());hasInstance=true;
-            }
-        }
-        auto s=stats(*d);
-        auto m=calibration.evaluate(category(*w,*d),s,hasInstance?improvement(stats(w->weaponData),s):std::nullopt,legendary(extra));
-        auto r=rate(m);
+        auto rating=classify(obj,ref->extraList.get());
+        if(!rating||!loot::allowed(rating->tier,visual::minTier,options.onlyLegendary))return Result::kContinue;
+        auto r=*rating;
         Key id=h.get_handle();if(!id)return Result::kContinue;
         auto it=fresh.find(id);
         auto dropped=it==fresh.end()?Clock::now()-10s:it->second;
+        if(r.tier==Tier::legendary&&options.sound&&!options.shine&&it!=fresh.end()&&
+            Clock::now()-dropped<1s&&sounded.insert(id).second)soundDrop(obj,p);
         found.push_back({h,{id,r.tier,dist,false},r,ref->GetFormID(),dropped});
         return Result::kContinue;
     };
@@ -122,7 +114,7 @@ void scan(){
     for(auto& s:found){
         if(!now.insert(s.candidate.key).second)continue;
         if(visual::debugLog&&!reported.contains(s.candidate.key))
-            REX::INFO("Weapon handle {:08X}: tier {}, score {:.2f}, evidence {:.2f}, distance {:.0f}",s.candidate.key,static_cast<unsigned>(s.rating.tier),s.rating.score,s.rating.coverage,s.candidate.distance);
+            REX::INFO("Loot handle {:08X}: tier {}, score {:.2f}, evidence {:.2f}, distance {:.0f}",s.candidate.key,static_cast<unsigned>(s.rating.tier),s.rating.score,s.rating.coverage,s.candidate.distance);
         snapshot.push_back(s);
         if(snapshot.size()==64)break;
     }
@@ -148,7 +140,7 @@ void loop(){
                 visual::clear();visual::weaponAnchors.clear();resetTracking();return;
             }
             if(ui->menuMode>0){visual::lateSession.store(false,std::memory_order_release);nextSelection={};lastConfig=now-2s;return;}
-            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;nextSelection={};nextWorld={};}}
+            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);options.load(currentSettings);visual::shineCompat=options.shine;deathdrop::loadConfig(currentSettings);radius=visual::range;nextSelection={};nextWorld={};}}
             if(now-lastDrop>=250ms){deathdrop::tick();lastDrop=now;}
             deathdrop::tickLaunches();
             auto currentCell=player->GetParentCell()->GetFormID();
@@ -194,7 +186,7 @@ void message(F4SE::MessagingInterface::Message* m){
         active=false;++generation;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();resetTracking();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        ++generation;visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;resetTracking();deathdrop::begin(currentSettings);active=true;break;
+        ++generation;visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);options.load(currentSettings);visual::shineCompat=options.shine;radius=visual::range;resetTracking();deathdrop::begin(currentSettings);active=true;break;
     default:break;
     }
 }

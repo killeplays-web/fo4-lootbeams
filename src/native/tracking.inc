@@ -28,16 +28,17 @@ struct Events final: RE::BSTEventSink<RE::TESObjectLoadedEvent>,RE::BSTEventSink
 } events;
 std::unordered_map<RE::TESFormID,RE::ObjectRefHandle> tracked;
 std::unordered_map<Key,Clock::time_point> fresh;
+std::unordered_set<Key> sounded;
 Clock::time_point nextWorld{},nextSelection{};
 RE::TESFormID cellID=0;
 void resetTracking(){
-    tracked.clear();fresh.clear();snapshot.clear();reported.clear();
+    tracked.clear();fresh.clear();sounded.clear();snapshot.clear();reported.clear();
     nextWorld={};nextSelection={};cellID=0;
     std::lock_guard lock(events.mutex);
     events.pending.clear();events.overflow=false;
 }
 bool supported(RE::TESBoundObject* obj){
-    return obj&&obj->As<RE::TESObjectWEAP>();
+    return options.supports(obj);
 }
 bool track(RE::TESObjectREFR* ref,bool dropped){
     if(!ref||!supported(ref->GetObjectReference())||ref->IsDeleted()||ref->IsDisabled())return false;
@@ -60,7 +61,7 @@ void refresh(Clock::time_point now){
             auto it=tracked.find(event.id);
             if(it!=tracked.end()){
                 auto key=it->second.get_handle();
-                visual::weaponAnchors.erase(key);fresh.erase(key);
+                visual::weaponAnchors.erase(key);fresh.erase(key);sounded.erase(key);
                 tracked.erase(it);nextSelection={};
             }
         }else if(track(RE::TESForm::GetFormByID<RE::TESObjectREFR>(event.id),event.drop))nextSelection={};
@@ -79,6 +80,7 @@ void refresh(Clock::time_point now){
     }
     if(now<nextSelection)return;
     std::erase_if(fresh,[&](auto& e){return now-e.second>2s;});
+    std::erase_if(sounded,[](auto key){return !fresh.contains(key);});
     std::erase_if(tracked,[](auto& e){
         auto h=e.second;auto ref=h.get();
         return !ref||ref->GetFormID()!=e.first||ref->IsDeleted()||ref->IsDisabled();

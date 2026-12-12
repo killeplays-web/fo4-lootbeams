@@ -271,6 +271,72 @@
             "max": 20,
             "step": 1
           }
+        },
+        {
+          "id": "bArmor:Main",
+          "text": "Armor",
+          "help": "Show loose armor, including legendary armor. Enemy inventories stay unchanged.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bAmmo:Main",
+          "text": "Ammunition",
+          "help": "Show loose ammunition. Rarity uses the base value of one round.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bValuables:Main",
+          "text": "Valuable miscellaneous items",
+          "help": "Show loose miscellaneous items at or above the minimum base value.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iMinValue:Main",
+          "text": "Minimum value in caps",
+          "help": "Only affects valuable miscellaneous items.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 10,
+            "max": 2000,
+            "step": 10
+          }
+        },
+        {
+          "id": "bLegendaryOnly:Main",
+          "text": "Legendary only",
+          "help": "Restrict beams and illumination to gear with an active legendary attachment.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bLegendarySound:Main",
+          "text": "Legendary drop sound",
+          "help": "Play the item pickup sound once for a new legendary drop when a sound is available.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bLootShine:Main",
+          "text": "Loot Shine compatibility",
+          "help": "If LootShine is loaded, leave legendary lighting and sound to it. Beams remain visible.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         }
       ]
     }
