@@ -1,6 +1,7 @@
 #pragma once
 #include <RE/Fallout.h>
 #include "lootbeams/settings.hpp"
+#include "weapon_filter.hpp"
 #include <F4SE/F4SE.h>
 #include <atomic>
 #include <chrono>
@@ -64,6 +65,7 @@ inline void loadConfig(const settings::Values& values){
 }
 inline void begin(const settings::Values& values){clear();loadConfig(values);session=true;}
 struct StackChoice { RE::TESBoundObject* base; std::uint32_t index; std::uint32_t count; };
+inline unsigned excludedDropLogs=0;
 inline std::optional<StackChoice> choose(RE::Actor& actor,const std::unordered_set<RE::TESBoundObject*>& skipped){
     auto list=actor.inventoryList;
     if(!list)return {};
@@ -71,10 +73,13 @@ inline std::optional<StackChoice> choose(RE::Actor& actor,const std::unordered_s
     for(auto& item:list->data){
         auto base=item.object;
         auto weapon=base?base->As<RE::TESObjectWEAP>():nullptr;
-        if(!weapon||skipped.contains(base)||weapon->IsBoundWeapon()||weapon->IsEmbeddedWeapon())continue;
+        if(!weapon||skipped.contains(base))continue;
         std::uint32_t index=0;
         for(auto stack=item.stackData.get();stack;stack=stack->nextStack.get(),++index){
-            if(stack->GetCount())return StackChoice{base,index,stack->GetCount()};
+            if(!stack->GetCount())continue;
+            if(weaponfilter::eligible(*weapon,stack->extra.get(),true))
+                return StackChoice{base,index,stack->GetCount()};
+            if(excludedDropLogs++<60)REX::INFO("Death drop filtered {:08X} on actor {:08X}: non-loot or non-droppable weapon",base->GetFormID(),actor.GetFormID());
         }
     }
     return {};

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(LootBeamsCore LANGUAGES CXX)
 enable_testing()
-foreach(test IN ITEMS core calibration anchor)
+foreach(test IN ITEMS core calibration anchor eligibility)
   add_executable(lootbeams_${test} tests/${test}.cpp)
   target_include_directories(lootbeams_${test} PRIVATE include)
   target_compile_features(lootbeams_${test} PRIVATE cxx_std_20)

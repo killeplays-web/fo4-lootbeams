@@ -51,7 +51,8 @@ struct AnchorState {
     RE::TESFormID formID=0;
     std::vector<unsigned> path;
     RE::NiPoint3 local{},rootLocal{};
-    bool valid=false,fallbackValid=false;
+    bool valid=false,fallbackValid=false,triangle=false;
+    Clock::time_point nextMismatch{};
     Clock::time_point last{},retry{};
 };
 inline std::unordered_map<Key,AnchorState> weaponAnchors;
@@ -84,6 +85,14 @@ inline std::optional<RE::NiTransform> anchorRelative(RE::NiAVObject& root,RE::Ni
     if(!validTransform(relative))return {};
     return relative;
 }
+// Use the rendered mesh world transform, not the collision/root pivot.
+// Root-chain result is diagnostic and a last resort if mesh world is invalid.
+inline std::optional<RE::NiPoint3> meshWorldPoint(RE::NiAVObject& obj,RE::NiPoint3 local){
+    if(!validTransform(obj.world))return {};
+    auto p=obj.world*local;
+    if(!finite({p.x,p.y,p.z}))return {};
+    return p;
+}
 inline std::string anchorName(RE::NiAVObject& obj){
     auto n=obj.name.c_str();return n?std::string(n):std::string{};
 }
@@ -98,11 +107,21 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
     if(a.valid){
         auto obj=resolveAnchor(root,a.path);
         if(obj&&reinterpret_cast<std::uintptr_t>(obj)==a.shapeID){
-            // Shape-local point, current transform; no lagging world filter.
-            if(auto relative=anchorRelative(root,*obj)){
-                auto local=*relative*a.local;
-                auto p=root.world*local;
-                if(finite({p.x,p.y,p.z})){a.rootLocal=local;a.fallbackValid=true;return p;}
+            if(auto p=meshWorldPoint(*obj,a.local)){
+                auto local=root.world.Invert()*(*p);
+                if(finite({local.x,local.y,local.z})){a.rootLocal=local;a.fallbackValid=true;}
+                if(now>=a.nextMismatch){
+                    a.nextMismatch=now+std::chrono::seconds(3);
+                    if(auto relative=anchorRelative(root,*obj)){
+                        auto predicted=root.world*(*relative*a.local);
+                        float error=distance(*p,predicted);
+                        if(std::isfinite(error)&&error>3.f&&anchorLogs<180){
+                            ++anchorLogs;
+                            REX::WARN("Anchor hierarchy mismatch {:08X} mesh '{}': {:.2f} units; following mesh world",item.GetFormID(),anchorName(*obj),error);
+                        }
+                    }
+                }
+                return *p;
             }
             if(a.fallbackValid)return root.world*a.rootLocal;
             return center(root,item);
@@ -121,12 +140,12 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
             const auto name=anchorName(*obj);
             const bool explicitAnchor=anchoring::explicitName(name);
             if(obj->GetAppCulled()&&!explicitAnchor)return;
-            if(auto relative=anchorRelative(root,*obj)){
+            if(validTransform(obj->world)){
                 auto geo=obj->IsGeometry();
                 if(explicitAnchor||geo){
                     RE::NiPoint3 point{};float radius=0.f;
-                    if(!explicitAnchor){point=geo->modelBound.center;radius=geo->modelBound.fRadius*std::abs(relative->scale);}
-                    auto p=*relative*point;
+                    if(!explicitAnchor){point=geo->modelBound.center;radius=geo->modelBound.fRadius*std::abs(obj->world.scale/root.world.scale);}
+                    auto p=inv*(obj->world*point);
                     if(finite({p.x,p.y,p.z})&&length({p.x,p.y,p.z})<1024.f&&
                         (explicitAnchor||(std::isfinite(radius)&&radius>.01f&&radius<=1024.f))){
                         scores.push_back({{p.x,p.y,p.z},radius,name,parent,explicitAnchor});
@@ -145,15 +164,35 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         };
         visit(visit,&root,"",0);
         if(auto selected=anchoring::choose(scores)){
-            auto& choice=sources[*selected];auto& score=scores[*selected];
+            auto chosen=*selected;
             bool triangle=false;
-            if(!score.explicitAnchor)if(auto point=triangleAnchor(*choice.obj,choice.point)){choice.point=*point;triangle=true;}
+            if(!scores[chosen].explicitAnchor){
+                auto& first=sources[chosen];
+                if(auto point=triangleAnchor(*first.obj,first.point)){first.point=*point;triangle=true;}
+                // Try up to two nearby, similarly meaningful body meshes.
+                // Avoid selecting a scope or barrel simply because it has CPU data.
+                auto meaning=[](const anchoring::Shape& s){
+                    auto m=anchoring::semantic(s.name);return m==0.f?anchoring::semantic(s.parent)*.75f:m;
+                };
+                auto alternatives=scores;
+                alternatives[chosen].radius=0;
+                for(unsigned attempt=0;!triangle&&attempt<2;++attempt){
+                    auto alt=anchoring::choose(alternatives);if(!alt)break;
+                    alternatives[*alt].radius=0;
+                    if(meaning(scores[*alt])<std::max(0.f,meaning(scores[chosen])-.25f)||
+                        length(scores[*alt].center-scores[chosen].center)>scores[chosen].radius*.7f||
+                        scores[*alt].radius<scores[chosen].radius*.3f)continue;
+                    auto& source=sources[*alt];
+                    if(auto point=triangleAnchor(*source.obj,source.point)){source.point=*point;chosen=*alt;triangle=true;}
+                }
+            }
+            auto& choice=sources[chosen];auto& score=scores[chosen];
+            auto p=meshWorldPoint(*choice.obj,choice.point);
+            if(!p)return center(root,item);
             a.shapeID=reinterpret_cast<std::uintptr_t>(choice.obj);a.path=std::move(choice.path);a.local=choice.point;
-            auto relative=anchorRelative(root,*choice.obj);
-            if(!relative)return center(root,item);
-            a.rootLocal=*relative*a.local;a.fallbackValid=true;a.valid=true;
-            if(debugLog&&anchorLogs++<80)REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",item.GetFormID(),score.name,score.parent,a.local.x,a.local.y,a.local.z,score.radius,score.explicitAnchor?" explicit":triangle?" triangle":" bounds fallback");
-            return root.world*a.rootLocal;
+            a.rootLocal=inv*(*p);a.fallbackValid=finite({a.rootLocal.x,a.rootLocal.y,a.rootLocal.z});a.valid=true;a.triangle=triangle;
+            if(anchorLogs++<100)REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",item.GetFormID(),score.name,score.parent,a.local.x,a.local.y,a.local.z,score.radius,score.explicitAnchor?" explicit":triangle?" triangle":" bounds fallback");
+            return *p;
         }
         if(!a.fallbackValid){
             a.rootLocal=inv*center(root,item);

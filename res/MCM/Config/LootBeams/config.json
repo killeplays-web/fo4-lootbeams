@@ -204,15 +204,6 @@
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
-        },
-        {
-          "id": "bNativeArtObjects:Main",
-          "text": "Native art attachment (experimental)",
-          "help": "Use engine-managed art effects on weapons. Falls back to placed beams if attachment fails. Restart from a spare save when testing.",
-          "type": "switcher",
-          "valueOptions": {
-            "sourceType": "ModSettingBool"
-          }
         }
       ]
     },
@@ -222,7 +213,7 @@
         {
           "id": "bDropEnemyWeapons:DeathDrops",
           "text": "Enemy weapon drops",
-          "help": "Experimental. Drops original remaining weapon stacks, including legendaries.",
+          "help": "Drops original playable, droppable weapon stacks, including legendary loot from creatures. Filters internal attack weapons. Quest items remain on corpses.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"

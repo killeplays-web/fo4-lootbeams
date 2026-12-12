@@ -41,7 +41,9 @@ inline void loadConfig(const settings::Values& values){
  auto n=[&](const char* key,int fallback,int lo,int hi){return settings::number(values,std::string("main:")+key,fallback,lo,hi);};
  enabled=n("bEnabled",1,0,1);particles=n("bParticles",0,0,1);
  debugLog=n("bDebugLog",1,0,1);worldRootBackend=n("bWorldRootBackend",0,0,1);
- placedBackend=n("bNativeBeamRefs",1,0,1);artBackend=n("bNativeArtObjects",0,0,1);solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
+ placedBackend=n("bNativeBeamRefs",1,0,1);artBackend=false;
+ if(n("bNativeArtObjects",0,0,1)){placedBackend=true;REX::WARN("Native art attachment retired in v0.3.3; using placed beams");}
+ solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
  lateArtSync=n("bLateArtSync",1,0,1);
  maxBeams=n("iMaxBeams",32,1,40);maxLights=n("iMaxLights",4,0,64);
  minTier=n("iMinimumRarity",0,0,4);range=static_cast<float>(n("iDistance",1800,300,3000));
@@ -53,7 +55,7 @@ inline void loadConfig(const settings::Values& values){
  glowPct=static_cast<float>(n("iGlowOpacity",100,0,100));
  lightPct=static_cast<float>(n("iLightIntensity",100,0,150));
  lightRangePct=static_cast<float>(n("iLightRadius",100,50,150));
- REX::INFO("Settings: height {}, width {}, palette {}, core {}, glow {}",heightPct,widthPct,palette,corePct,glowPct);
+ REX::INFO("Settings: height {}, width {}, palette {}, core {}, glow {}, placed {}, follow {}",heightPct,widthPct,palette,corePct,glowPct,placedBackend,follow3D);
 }
 inline std::array<RE::NiPointer<RE::NiNode>,6> models;
 inline unsigned attachLogs=0, failureLogs=0, lightLogs=0;
@@ -166,6 +168,9 @@ struct Placed {
     RE::NiPoint3 pos{};
     Clock::time_point last{},assigned{},available{};
     bool seen3D=false, warned=false;
+    Clock::time_point nextDiagnostic{};
+    RE::NiPoint3 lastAnchor{};
+    bool sampled=false;
 };
 inline std::array<std::array<Placed,8>,21> placed;
 inline unsigned placedLogs=0;
@@ -176,7 +181,7 @@ inline void offPlaced(Placed& b){
         if(b.ref&&!b.ref->IsDisabled())b.ref->Disable();
         b.available=Clock::now()+std::chrono::milliseconds(750);
     }
-    b.key=0;b.cell=nullptr;b.seen3D=false;b.warned=false;b.last={};b.assigned={};
+    b.key=0;b.cell=nullptr;b.seen3D=false;b.warned=false;b.last={};b.assigned={};b.nextDiagnostic={};b.sampled=false;
 }
 inline void initPlaced(){
     auto data=RE::TESDataHandler::GetSingleton();if(!data)return;
@@ -247,12 +252,14 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
         b.key=key;b.cell=cell;b.pos=p;b.last=now;b.assigned=now;
         if(debugLog&&changed&&placedLogs++<60)REX::INFO("Native beam ref {:08X} -> weapon {:08X}, at ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),item.GetFormID(),p.x,p.y,p.z);
     }
-    // Within the same cell, use the reference's native position setter instead
-    // of MoveTo (which can rebuild the model). Only reconcile its logical
-    // position at 20 Hz; the already registered render node follows each tick.
-    if(!changed && moved>(follow3D?3.f:1.f) && now-b.last>=std::chrono::milliseconds(follow3D?100:50)){
+    // Rotation around a remote pivot should not repeatedly dirty the
+    // reference's saved location. Reconcile streaming position only when
+    // significantly displaced; exact visual pose is updated below.
+    const bool has3D=b.ref->Get3D()!=nullptr;
+    if(!changed && moved>(follow3D&&has3D?24.f:1.f) &&
+       now-b.last>=std::chrono::milliseconds(follow3D&&has3D?250:50)){
         b.ref->SetLocationOnReference(p);
-        if(!follow3D||!b.ref->Get3D())b.ref->Update3DPosition(false);
+        if(!follow3D||!has3D)b.ref->Update3DPosition(false);
         b.pos=p;b.last=now;
     }
     auto loaded=b.ref->Get3D();
@@ -272,13 +279,28 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             want.rotate.entry[2]={0,0,1,0};
             want.translate=follow3D?p:b.pos;
             want.scale=(solidProbe?1.f:heightPct/75.f)*std::max(.85f,fade);
+            // Compare to the previous requested pose before correcting;
+            // this detects unexpected native repositioning independently
+            // of normal weapon movement.
+            if(b.sampled&&follow3D&&now>=b.nextDiagnostic){
+                float drift=std::hypot(root->world.translate.x-b.lastAnchor.x,
+                    root->world.translate.y-b.lastAnchor.y,root->world.translate.z-b.lastAnchor.z);
+                if(std::isfinite(drift)&&drift>3.f){
+                    b.nextDiagnostic=now+std::chrono::seconds(3);
+                    REX::WARN("Placed beam pre-update drift {:08X}: {:.2f} units",item.GetFormID(),drift);
+                }
+            }
             root->local=root->parent->world.Invert()*want;
             styleBeam(root,tier,phase,solidProbe);
             RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();
             root->Update(update);
             const auto error=root->world.translate-want.translate;
-            if(debugLog&&std::hypot(error.x,error.y,error.z)>2.f&&placedLogs++<80)
-                REX::WARN("Beam transform mismatch {:08X}: error {:.2f}",item.GetFormID(),std::hypot(error.x,error.y,error.z));
+            b.lastAnchor=want.translate;b.sampled=true;
+            float residual=std::hypot(error.x,error.y,error.z);
+            if(std::isfinite(residual)&&residual>2.f&&now>=b.nextDiagnostic){
+                b.nextDiagnostic=now+std::chrono::seconds(3);
+                REX::WARN("Placed beam post-update mismatch {:08X}: {:.2f} units",item.GetFormID(),residual);
+            }
         }
         if(!b.seen3D){
             b.seen3D=true;
@@ -295,11 +317,11 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             if(now>=rec.expires){rec={0,now+std::chrono::seconds(30)};}
             if(rec.attempts<2){
                 ++rec.attempts;
-                if(debugLog)REX::WARN("Recovering unattached beam {:08X}, attempt {}",b.ref->GetFormID(),rec.attempts);
+                REX::WARN("Recovering unattached beam {:08X}, attempt {}",b.ref->GetFormID(),rec.attempts);
                 offPlaced(b);return false;
             }
         }
-        if(!b.warned){b.warned=true;if(debugLog&&placedLogs++<60)REX::WARN("Native beam {:08X} not attached (3D {}, nearby {})",b.ref->GetFormID(),loaded!=nullptr,near);}
+        if(!b.warned){b.warned=true;REX::WARN("Native beam {:08X} not attached (3D {}, nearby {})",b.ref->GetFormID(),loaded!=nullptr,near);}
     }
     return true;
 }
@@ -443,7 +465,18 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     // This also handles palette swaps without destroying unrelated lights.
     std::unordered_map<Key,unsigned> wanted;
     if(placedBackend||artBackend){
-        for(auto& s:snaps){if(wanted.size()>=maxBeams)break;auto t=static_cast<unsigned>(s.rating.tier);if(t>=minTier&&t<styles.size())wanted.emplace(s.candidate.key,solidProbe?5:modelIndex(t));}
+        std::array<unsigned,21> counts{};
+        for(auto& s:snaps){
+            if(wanted.size()>=maxBeams)break;
+            auto t=static_cast<unsigned>(s.rating.tier);if(t<minTier||t>=styles.size())continue;
+            auto ref=s.handle.get();
+            if(!ref||ref->IsDeleted()||ref->IsDisabled()||!ref->GetParentCell()||!ref->Get3D())continue;
+            auto p=weaponAnchor(s.candidate.key,*ref->Get3D(),*ref,dt);
+            float d=distance(p,eye);if(!std::isfinite(d)||d>=range)continue;
+            auto group=solidProbe?5:modelIndex(t);
+            if(counts[group]>=placed[group].size())continue;
+            if(wanted.emplace(s.candidate.key,group).second)++counts[group];
+        }
     }
     for(unsigned group=0;group<placed.size();++group)for(auto& b:placed[group])if(b.key){
         auto it=wanted.find(b.key);if(it==wanted.end()||it->second!=group)offPlaced(b);

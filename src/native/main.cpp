@@ -85,7 +85,8 @@ void scan(){
         if(!ref||ref==player)return Result::kContinue;
         auto obj=ref->GetObjectReference();
         auto w=obj?obj->As<RE::TESObjectWEAP>():nullptr;
-        if(!w||w->IsBoundWeapon()||w->IsEmbeddedWeapon()||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
+        if(!w||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
+        if(!weaponfilter::eligible(*w,ref->extraList.get(),false))return Result::kContinue;
         auto p=visual::center(*ref->Get3D(),*ref);float dist=length({p.x-at.x,p.y-at.y,p.z-at.z});
         if(!std::isfinite(dist)||dist>=radius)return Result::kContinue;
         auto h=ref->GetHandle();if(!h)return Result::kContinue;
