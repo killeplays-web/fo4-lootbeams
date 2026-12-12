@@ -96,7 +96,7 @@ inline std::optional<RE::NiPoint3> meshWorldPoint(RE::NiAVObject& obj,RE::NiPoin
 inline std::string anchorName(RE::NiAVObject& obj){
     auto n=obj.name.c_str();return n?std::string(n):std::string{};
 }
-inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR& item,float /*dt*/){
+inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPointer<RE::NiAVObject>& mesh){
     auto& a=weaponAnchors[key];const auto now=Clock::now();
     const auto id=reinterpret_cast<std::uintptr_t>(&root);
     if(!validTransform(root.world)){a={};return center(root,item);}
@@ -108,6 +108,7 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         auto obj=resolveAnchor(root,a.path);
         if(obj&&reinterpret_cast<std::uintptr_t>(obj)==a.shapeID){
             if(auto p=meshWorldPoint(*obj,a.local)){
+                mesh.reset(obj);
                 if(now>=a.nextMismatch){
                     if(auto local=engineLocalPoint(root.world,*p)){a.rootLocal=*local;a.fallbackValid=true;}
                     a.nextMismatch=now+std::chrono::seconds(3);
@@ -196,6 +197,7 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
             }
             auto p=meshWorldPoint(*choice.obj,choice.point);
             if(!p)return center(root,item);
+            mesh.reset(choice.obj);
             a.shapeID=reinterpret_cast<std::uintptr_t>(choice.obj);a.path=std::move(choice.path);a.local=choice.point;
             if(auto local=engineLocalPoint(root.world,*p)){a.rootLocal=*local;a.fallbackValid=true;}
             a.valid=true;a.triangle=triangle;

@@ -394,7 +394,7 @@ def texture(tier,name,w,h):
                 # until the upper third, then smoothly fade to zero.
                 z=1-v
                 t=max(0.,min(1.,(z-.58)/.42))
-                vertical=(1-t*t*(3-2*t))*(.82+.18*math.exp(-z*7)+.13*math.exp(-(z/.06)**2))
+                vertical=(1-t*t*(3-2*t))*(.86+.14*math.exp(-z*7)+.04*math.exp(-(z/.06)**2))
                 # A small alpha bump at the contact, not a broad opaque base.
                 if name=="Column":
                     horizontal=math.exp(-(u/.42)**2)*max(0.,min(1.,(1-abs(u))*8))

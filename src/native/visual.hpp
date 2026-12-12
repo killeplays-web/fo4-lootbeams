@@ -33,6 +33,7 @@ inline std::recursive_mutex placedMutex;
 inline std::atomic_bool lateSession{false};
 inline thread_local bool insideVisualTask=false;
 inline bool lateHookInstalled=false;
+inline double renderMeanUS=0,renderMaxUS=0;
 inline std::atomic_uint64_t lateFrames{0},lateCorrections{0},lateBusy{0},lateInvalid{0};
 inline RE::NiTransform identityTransform(){
     RE::NiTransform t{};
@@ -234,6 +235,8 @@ struct Placed {
 };
 inline std::array<std::array<Placed,8>,21> placed;
 inline unsigned placedLogs=0;
+inline std::array<Placed*,40> renderList{};
+inline unsigned renderCount=0;
 struct Recovery {unsigned attempts=0;Clock::time_point expires{};};
 inline std::unordered_map<Key,Recovery> recoveries;
 inline void resetLate(Placed& b){b.lateWeapon.reset();b.lateMesh.reset();b.lateBeam.reset();b.lateForm=0;b.lateHandle=RE::ObjectRefHandle{};b.lateUntil={};}
@@ -410,6 +413,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
 inline void clear(){
     lateSession.store(false,std::memory_order_release);
     std::lock_guard lock(placedMutex);
+    renderCount=0;
     for(auto& [k,b]:beams)detach(b);
     beams.clear();recoveries.clear();
     if(anchor&&anchor->parent)anchor->parent->DetachChild(anchor.get());
@@ -544,6 +548,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     struct TaskGuard {TaskGuard(){insideVisualTask=true;}~TaskGuard(){insideVisualTask=false;}} taskGuard;
     lateSession.store(false,std::memory_order_release);
     if(!enabled){clear();weaponAnchors.clear();return;}
+    renderCount=0;
     auto now=Clock::now();
     std::erase_if(recoveries,[&](auto& e){return e.second.expires<=now;});
     std::erase_if(weaponAnchors,[&](auto& e){return now-e.second.last>std::chrono::seconds(60);});
@@ -560,7 +565,13 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     // This also handles palette swaps without destroying unrelated lights.
     std::unordered_map<Key,unsigned> wanted;
     std::array<unsigned,21> counts{};
-    struct Sample {const Snapshot* snap;RE::NiPointer<RE::TESObjectREFR> ref;RE::NiPoint3 p;float d;};
+    struct Sample {
+        const Snapshot* snap;
+        RE::NiPointer<RE::TESObjectREFR> ref;
+        RE::NiPointer<RE::NiAVObject> mesh;
+        RE::NiPoint3 p;
+        float d;
+    };
     std::vector<Sample> samples;
     samples.reserve(snaps.size());
     auto player=RE::PlayerCharacter::GetSingleton();
@@ -574,9 +585,10 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(cell!=here&&(cell->IsInterior()||here->IsInterior()||cell->worldSpace!=here->worldSpace))continue;
         auto root=ref->Get3D();
         if(!root||!root->parent||!validTransform(root->world))continue;
-        auto p=weaponAnchor(s.candidate.key,*root,*ref,dt);
+        RE::NiPointer<RE::NiAVObject> mesh;
+        auto p=weaponAnchor(s.candidate.key,*root,*ref,mesh);
         float d=distance(p,eye);if(!std::isfinite(d)||d>=range)continue;
-        samples.push_back({&s,ref,p,d});
+        samples.push_back({&s,ref,std::move(mesh),p,d});
         if(!placedBackend||wanted.size()>=maxBeams)continue;
         auto group=solidProbe?5:modelIndex(t);
         if(counts[group]<placed[group].size()&&wanted.emplace(s.candidate.key,group).second)++counts[group];
@@ -584,12 +596,12 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     for(unsigned group=0;group<placed.size();++group)for(auto& b:placed[group])if(b.key){
         auto it=wanted.find(b.key);if(it==wanted.end()||it->second!=group)offPlaced(b);
     }
-    if((placedBackend)&&!beams.empty()){for(auto& [k,b]:beams)detach(b);beams.clear();}
+    if(placedBackend&&!beams.empty()){for(auto& [k,b]:beams)detach(b);beams.clear();}
     for(auto& sample:samples){
         auto& s=*sample.snap;
         unsigned tier=static_cast<unsigned>(s.rating.tier);
         auto& ref=sample.ref;
-        auto root=ref->Get3D();if(!root)continue;
+        auto root=ref->Get3D();if(!root||!root->parent)continue;
         auto p=sample.p;float d=sample.d;
         auto bp=p;float fade=distanceFade(d,range*.76f,range);
         if(keep.size()<maxBeams&&placedBackend&&wanted.contains(s.candidate.key)){
@@ -597,7 +609,9 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.ref&&!b.key&&now>=b.available&&b.ref->IsDisabled();});
             if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade,std::chrono::duration<float>(now-s.dropped).count())){
-                bindLate(*slot,*root,*ref,p,fade);keep.insert(s.candidate.key);keepPlaced.insert(s.candidate.key);
+                bindLate(*slot,*root,*ref,sample.mesh.get(),fade);
+                if(slot->lateBeam&&renderCount<renderList.size())renderList[renderCount++]=&*slot;
+                keep.insert(s.candidate.key);keepPlaced.insert(s.candidate.key);
             }
         }else if(!placedBackend&&keep.size()<maxBeams){
             auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
@@ -634,11 +648,11 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(slot==lights.end())slot=std::find_if(lights.begin(),lights.end(),[&](auto& l){return !l.key&&l.ref&&now>=l.available&&l.ref->IsDisabled();});
         if(slot!=lights.end())setLight(*slot,key,item->tier,*item->ref,item->p,item->fade,dt,activationBudget,refreshBudget);
     }
-    lateSession.store(lateHookInstalled&&latePlacedSync&&follow3D&&placedBackend&&!keepPlaced.empty(),std::memory_order_release);
+    lateSession.store(lateHookInstalled&&latePlacedSync&&follow3D&&placedBackend&&renderCount>0,std::memory_order_release);
     static Clock::time_point nextReport{};
-    if(lateHookInstalled&&latePlacedSync&&now>=nextReport){
+    if(debugLog&&lateHookInstalled&&latePlacedSync&&now>=nextReport){
         nextReport=now+std::chrono::seconds(5);
-        REX::INFO("Placed late follow: frames {}, corrections {}, busy {}, invalid {}, active {}",lateFrames.load(),lateCorrections.load(),lateBusy.load(),lateInvalid.load(),keepPlaced.size());
+        REX::INFO("Placed late follow: frames {}, corrections {}, busy {}, invalid {}, active {}, last 225 render passes avg {:.1f} us max {:.1f} us",lateFrames.load(),lateCorrections.load(),lateBusy.load(),lateInvalid.load(),renderCount,renderMeanUS,renderMaxUS);
     }
 }
 }

@@ -28,24 +28,27 @@ struct Events final: RE::BSTEventSink<RE::TESObjectLoadedEvent>,RE::BSTEventSink
 } events;
 std::unordered_map<RE::TESFormID,RE::ObjectRefHandle> tracked;
 std::unordered_map<Key,Clock::time_point> fresh;
+struct Recent {RE::ObjectRefHandle handle;Clock::time_point expires;};
+std::unordered_map<RE::TESFormID,Recent> recent;
 std::unordered_set<Key> sounded;
 Clock::time_point nextWorld{},nextSelection{};
 RE::TESFormID cellID=0;
 void resetTracking(){
-    tracked.clear();fresh.clear();sounded.clear();snapshot.clear();reported.clear();
+    tracked.clear();fresh.clear();recent.clear();sounded.clear();snapshot.clear();reported.clear();
     nextWorld={};nextSelection={};cellID=0;
     std::lock_guard lock(events.mutex);
     events.pending.clear();events.overflow=false;
 }
-bool supported(RE::TESBoundObject* obj){
-    return options.supports(obj);
-}
 bool track(RE::TESObjectREFR* ref,bool dropped){
-    if(!ref||!supported(ref->GetObjectReference())||ref->IsDeleted()||ref->IsDisabled())return false;
+    if(!ref||!options.supports(ref->GetObjectReference())||ref->IsDeleted()||ref->IsDisabled())return false;
     auto h=ref->GetHandle();
     if(!h||(!tracked.contains(ref->GetFormID())&&tracked.size()>=4096))return false;
     tracked[ref->GetFormID()]=h;
-    if(dropped)fresh.try_emplace(h.get_handle(),Clock::now());
+    if(dropped){
+        auto now=Clock::now();
+        fresh.try_emplace(h.get_handle(),now);
+        if(recent.size()<256)recent[ref->GetFormID()]={h,now+30s};
+    }
     return true;
 }
 void refresh(Clock::time_point now){
@@ -56,8 +59,23 @@ void refresh(Clock::time_point now){
         batch.swap(events.pending);
         if(events.overflow){nextWorld={};events.overflow=false;}
     }
+    if(now>=nextWorld){
+        if(auto tes=RE::TES::GetSingleton()){
+            tracked.clear();
+            tes->ForEachReference([](RE::TESObjectREFR* ref){
+                track(ref,false);
+                return RE::BSContainer::ForEachResult::kContinue;
+            });
+            for(auto& [id,entry]:recent){
+                auto ref=entry.handle.get();
+                if(entry.expires>now&&ref&&ref->GetFormID()==id)track(ref.get(),false);
+            }
+            nextWorld=now+5s;nextSelection={};
+        }
+    }
     for(auto& event:batch){
         if(event.remove){
+            recent.erase(event.id);
             auto it=tracked.find(event.id);
             if(it!=tracked.end()){
                 auto key=it->second.get_handle();
@@ -68,17 +86,8 @@ void refresh(Clock::time_point now){
     }
     for(auto h:deathdrop::droppedHandles)if(auto r=h.get())if(track(r.get(),true))nextSelection={};
     deathdrop::droppedHandles.clear();
-    if(now>=nextWorld){
-        if(auto tes=RE::TES::GetSingleton()){
-            tracked.clear();
-            tes->ForEachReference([](RE::TESObjectREFR* ref){
-                track(ref,false);
-                return RE::BSContainer::ForEachResult::kContinue;
-            });
-            nextWorld=now+5s;nextSelection={};
-        }
-    }
     if(now<nextSelection)return;
+    std::erase_if(recent,[&](auto& e){return now>=e.second.expires;});
     std::erase_if(fresh,[&](auto& e){return now-e.second>2s;});
     std::erase_if(sounded,[](auto key){return !fresh.contains(key);});
     std::erase_if(tracked,[](auto& e){
@@ -86,5 +95,6 @@ void refresh(Clock::time_point now){
         return !ref||ref->GetFormID()!=e.first||ref->IsDeleted()||ref->IsDisabled();
     });
     scan();
+    if(snapshot.empty())visual::weaponAnchors.clear();
     nextSelection=now+250ms;
 }

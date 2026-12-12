@@ -1,6 +1,6 @@
 // Included after anchor_runtime.inc. Registered placed-reference models
 // remain in their original engine scene tree. Never reparent them.
-inline void bindLate(Placed& b,RE::NiAVObject& weapon,RE::TESObjectREFR& item,RE::NiPoint3 p,float fade){
+inline void bindLate(Placed& b,RE::NiAVObject& weapon,RE::TESObjectREFR& item,RE::NiAVObject* selected,float fade){
     auto beam=b.ref?b.ref->Get3D():nullptr;
     if(!lateHookInstalled||!latePlacedSync||!follow3D||!beam||!beam->parent||!weapon.parent){resetLate(b);return;}
     auto it=weaponAnchors.find(b.key);
@@ -9,12 +9,13 @@ inline void bindLate(Placed& b,RE::NiAVObject& weapon,RE::TESObjectREFR& item,RE
     auto& a=it->second;
     RE::NiAVObject* mesh=nullptr;RE::NiPoint3 local{};
     if(a.valid){
-        auto selected=resolveAnchor(weapon,a.path);
         if(selected&&reinterpret_cast<std::uintptr_t>(selected)==a.shapeID){mesh=selected;local=a.local;}
     }
     if(!mesh&&a.fallbackValid){mesh=&weapon;local=a.rootLocal;}
     if(!mesh||!finite({local.x,local.y,local.z})){resetLate(b);return;}
-    b.lateWeapon.reset(&weapon);b.lateMesh.reset(mesh);b.lateBeam.reset(beam);
+    if(b.lateWeapon.get()!=&weapon)b.lateWeapon.reset(&weapon);
+    if(b.lateMesh.get()!=mesh)b.lateMesh.reset(mesh);
+    if(b.lateBeam.get()!=beam)b.lateBeam.reset(beam);
     b.lateLocal=local;b.lateScale=(solidProbe?1.f:heightPct/75.f)*std::max(.85f,fade);
     b.lateForm=item.GetFormID();
     b.lateHandle=item.GetHandle();
@@ -42,7 +43,8 @@ inline void lateRenderPrep(RE::Main* main,std::uint32_t flags){
             auto world=RE::Main::GetWorldRootNode();
             auto camera=RE::Main::WorldRootCamera();
             auto now=Clock::now();
-            if(world&&camera)for(auto& group:placed)for(auto& b:group){
+            if(world&&camera)for(unsigned i=0;i<renderCount;++i){
+                auto& b=*renderList[i];
                 if(!b.key||!b.lateWeapon||!b.lateMesh||!b.lateBeam)continue;
                 auto weapon=b.lateWeapon.get(),mesh=b.lateMesh.get(),beam=b.lateBeam.get();
                 // Never resolve handles or release the last scene pointer under the render lock.
@@ -62,6 +64,16 @@ inline void lateRenderPrep(RE::Main* main,std::uint32_t flags){
                 beam->Update(update);
                 b.lastAnchor=*p;b.sampled=true;
                 ++lateCorrections;
+            }
+            if(debugLog){
+                static double sum=0,maximum=0;
+                static unsigned count=0;
+                auto us=std::chrono::duration<double,std::micro>(Clock::now()-now).count();
+                sum+=us;maximum=std::max(maximum,us);
+                if(++count>=225){
+                    renderMeanUS=sum/count;renderMaxUS=maximum;
+                    count=0;sum=maximum=0;
+                }
             }
             insideRenderPrep=false;
         }

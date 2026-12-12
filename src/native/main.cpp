@@ -82,12 +82,15 @@ void scan(){
     if(!player||!tes||!player->GetParentCell()||!ui||ui->menuMode>0||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu")))return;
 
     auto at=player->GetPosition();
+    auto here=player->GetParentCell();
     std::vector<Snapshot> found;
     auto inspect=[&](RE::TESObjectREFR* ref){
         using Result=RE::BSContainer::ForEachResult;
         if(!ref||ref==player)return Result::kContinue;
         auto obj=ref->GetObjectReference();
         if(!obj||ref->IsDisabled()||ref->IsDeleted()||!ref->GetParentCell()||!ref->Get3D())return Result::kContinue;
+        auto cell=ref->GetParentCell();
+        if(!cell->IsAttached()||(cell!=here&&(cell->IsInterior()||here->IsInterior()||cell->worldSpace!=here->worldSpace)))return Result::kContinue;
         auto p=visual::center(*ref->Get3D(),*ref);float dist=length({p.x-at.x,p.y-at.y,p.z-at.z});
         if(!std::isfinite(dist)||dist>=radius)return Result::kContinue;
         auto h=ref->GetHandle();if(!h)return Result::kContinue;
@@ -123,6 +126,15 @@ void scan(){
     if(visual::debugLog&&nowTime-lastLog>10s){lastLog=nowTime;REX::INFO("Scan summary: {} candidates, {} selected, nearest {:.0f}, {} tracked forms",found.size(),snapshot.size(),snapshot.empty()?-1.f:snapshot.front().candidate.distance,tracked.size());}
 }
 settings::Values currentSettings;
+void applySettings(settings::Values values){
+    currentSettings=std::move(values);
+    visual::loadConfig(currentSettings);
+    options.load(currentSettings);
+    visual::shineCompat=options.shine;
+    radius=visual::range;
+    nextSelection={};
+    nextWorld={};
+}
 void loop(){
     for(;;){
         std::this_thread::sleep_for(16ms);
@@ -140,13 +152,19 @@ void loop(){
                 visual::clear();visual::weaponAnchors.clear();resetTracking();return;
             }
             if(ui->menuMode>0){visual::lateSession.store(false,std::memory_order_release);nextSelection={};lastConfig=now-2s;return;}
-            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);options.load(currentSettings);visual::shineCompat=options.shine;deathdrop::loadConfig(currentSettings);radius=visual::range;nextSelection={};nextWorld={};}}
+            if(now-lastConfig>=1s){
+                lastConfig=now;
+                auto values=settings::read();
+                if(values!=currentSettings){
+                    applySettings(std::move(values));
+                    deathdrop::loadConfig(currentSettings);
+                }
+            }
             if(now-lastDrop>=250ms){deathdrop::tick();lastDrop=now;}
             deathdrop::tickLaunches();
             auto currentCell=player->GetParentCell()->GetFormID();
             if(currentCell!=cellID){
                 visual::lateSession.store(false);
-                visual::weaponAnchors.clear();
                 nextWorld={};cellID=currentCell;
             }
             static bool displaying=false;
@@ -186,7 +204,10 @@ void message(F4SE::MessagingInterface::Message* m){
         active=false;++generation;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();resetTracking();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        ++generation;visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);options.load(currentSettings);visual::shineCompat=options.shine;radius=visual::range;resetTracking();deathdrop::begin(currentSettings);active=true;break;
+        active=false;++generation;
+        visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();
+        applySettings(settings::read());resetTracking();
+        deathdrop::begin(currentSettings);active=true;break;
     default:break;
     }
 }
@@ -200,6 +221,6 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se){
     if(settings::number(settings::read(),"main:bLatePlacedSync",1,0,1))
         visual::installLatePlacedHook();
     else REX::INFO("Render follow hook skipped at startup");
-    REX::INFO("LootBeams native runtime initialized");
+    REX::INFO("LootBeams 1.0.0 native runtime initialized");
     return true;
 }
