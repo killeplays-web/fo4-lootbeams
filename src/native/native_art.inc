@@ -59,10 +59,10 @@ inline bool correctArtPosition(ArtSlot& a,RE::NiAVObject& weapon,RE::NiAVObject&
     for(auto parent=weapon.parent;parent;parent=parent->parent)if(parent==&root)return false;
     RE::NiTransform want{};
     want.rotate.entry[0]={1,0,0,0};want.rotate.entry[1]={0,1,0,0};want.rotate.entry[2]={0,0,1,0};
-    want.translate=weapon.world*a.anchorLocal;want.scale=a.visualScale;
-    auto local=root.parent->world.Invert()*want;
-    if(!artTransformValid(local))return false;
-    root.local=local;
+    want.translate=enginePoint(weapon.world,a.anchorLocal);want.scale=a.visualScale;
+    auto local=uprightLocal(root.parent->world,want.translate,want.scale);
+    if(!local||!artTransformValid(*local))return false;
+    root.local=*local;
     return true;
 }
 // Late scene propagation: only registered engine-owned beam clones participate.
@@ -104,11 +104,11 @@ inline void sceneWorldHook(RE::NiAVObject* root,RE::NiUpdateData* data){
                 // Parent world transform is now current in the normal downward pass.
                 // Do not overwrite world or previousWorld: let the engine calculate both.
                 RE::NiTransform want=identityTransform();
-                want.translate=weapon->world*a.local;want.scale=a.scale;
-                auto local=root->parent->world.Invert()*want;
-                if(root->parent==weapon)local.translate=a.local;
-                if(artTransformValid(local)){
-                    root->local=local;
+                want.translate=enginePoint(weapon->world,a.local);want.scale=a.scale;
+                auto local=uprightLocal(root->parent->world,want.translate,want.scale);
+                if(local&&root->parent==weapon)local->translate=a.local;
+                if(local&&artTransformValid(*local)){
+                    root->local=*local;
                     if(explicitSceneUpdate)++sceneTaskHits;else ++sceneHits;
                 }else ++sceneMisses;
             }else ++sceneMisses;

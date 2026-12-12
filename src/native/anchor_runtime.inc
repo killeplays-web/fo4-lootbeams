@@ -56,7 +56,7 @@ struct AnchorState {
     Clock::time_point last{},retry{};
 };
 inline std::unordered_map<Key,AnchorState> weaponAnchors;
-inline unsigned anchorLogs=0;
+inline unsigned anchorLogs=0,boundAuditLogs=0;
 inline bool validTransform(const RE::NiTransform& t){
     if(!finite({t.translate.x,t.translate.y,t.translate.z})||!std::isfinite(t.scale)||std::abs(t.scale)<.001f||std::abs(t.scale)>1000.f)return false;
     for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)if(!std::isfinite(t.rotate.entry[i][j]))return false;
@@ -79,7 +79,7 @@ inline std::optional<RE::NiTransform> anchorRelative(RE::NiAVObject& root,RE::Ni
     unsigned depth=0;
     while(obj!=&root){
         if(!obj||depth++>=16||!validTransform(obj->local))return {};
-        relative=obj->local*relative;
+        relative=engineCompose(obj->local,relative);
         obj=obj->parent;
     }
     if(!validTransform(relative))return {};
@@ -89,7 +89,7 @@ inline std::optional<RE::NiTransform> anchorRelative(RE::NiAVObject& root,RE::Ni
 // Root-chain result is diagnostic and a last resort if mesh world is invalid.
 inline std::optional<RE::NiPoint3> meshWorldPoint(RE::NiAVObject& obj,RE::NiPoint3 local){
     if(!validTransform(obj.world))return {};
-    auto p=obj.world*local;
+    auto p=enginePoint(obj.world,local);
     if(!finite({p.x,p.y,p.z}))return {};
     return p;
 }
@@ -108,12 +108,11 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         auto obj=resolveAnchor(root,a.path);
         if(obj&&reinterpret_cast<std::uintptr_t>(obj)==a.shapeID){
             if(auto p=meshWorldPoint(*obj,a.local)){
-                auto local=root.world.Invert()*(*p);
-                if(finite({local.x,local.y,local.z})){a.rootLocal=local;a.fallbackValid=true;}
+                if(auto local=engineLocalPoint(root.world,*p)){a.rootLocal=*local;a.fallbackValid=true;}
                 if(now>=a.nextMismatch){
                     a.nextMismatch=now+std::chrono::seconds(3);
                     if(auto relative=anchorRelative(root,*obj)){
-                        auto predicted=root.world*(*relative*a.local);
+                        auto predicted=enginePoint(root.world,enginePoint(*relative,a.local));
                         float error=distance(*p,predicted);
                         if(std::isfinite(error)&&error>3.f&&anchorLogs<180){
                             ++anchorLogs;
@@ -123,7 +122,7 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
                 }
                 return *p;
             }
-            if(a.fallbackValid)return root.world*a.rootLocal;
+            if(a.fallbackValid)return enginePoint(root.world,a.rootLocal);
             return center(root,item);
         }
         a.valid=false;a.retry=now;
@@ -133,7 +132,7 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         struct CandidateShape{RE::NiAVObject* obj;std::vector<unsigned> path;RE::NiPoint3 point;};
         std::vector<anchoring::Shape> scores;std::vector<CandidateShape> sources;
         std::vector<unsigned> path;unsigned budget=256;
-        const auto inv=root.world.Invert();
+
         auto visit=[&](auto&& self,RE::NiAVObject* obj,const std::string& parent,unsigned depth)->void{
             if(!obj||!budget||depth>12||(obj!=&root&&isOwnedArtRoot(obj)))return;
             --budget;
@@ -145,10 +144,10 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
                 if(explicitAnchor||geo){
                     RE::NiPoint3 point{};float radius=0.f;
                     if(!explicitAnchor){point=geo->modelBound.center;radius=geo->modelBound.fRadius*std::abs(obj->world.scale/root.world.scale);}
-                    auto p=inv*(obj->world*point);
-                    if(finite({p.x,p.y,p.z})&&length({p.x,p.y,p.z})<1024.f&&
+                    auto p=engineLocalPoint(root.world,enginePoint(obj->world,point));
+                    if(p&&length({p->x,p->y,p->z})<1024.f&&
                         (explicitAnchor||(std::isfinite(radius)&&radius>.01f&&radius<=1024.f))){
-                        scores.push_back({{p.x,p.y,p.z},radius,name,parent,explicitAnchor});
+                        scores.push_back({{p->x,p->y,p->z},radius,name,parent,explicitAnchor});
                         sources.push_back({obj,path,point});
                     }
                 }
@@ -187,17 +186,25 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
                 }
             }
             auto& choice=sources[chosen];auto& score=scores[chosen];
+            // Independent engine-computed bound is an audit of the storage convention.
+            // Skinned geometry can use a different bound source; report, don't switch axes heuristically.
+            if(auto geo=choice.obj->IsGeometry();geo&& !geo->skinInstance && boundAuditLogs<64){
+                auto predicted=enginePoint(geo->world,geo->modelBound.center);
+                auto legacy=geo->world*geo->modelBound.center;
+                float corrected=distance(predicted,geo->worldBound.center),old=distance(legacy,geo->worldBound.center);
+                if(std::isfinite(corrected)&&std::isfinite(old)){++boundAuditLogs;REX::INFO("Anchor matrix audit {:08X}: native bound error {:.3f}, old row math {:.3f}",item.GetFormID(),corrected,old);}
+            }
             auto p=meshWorldPoint(*choice.obj,choice.point);
             if(!p)return center(root,item);
             a.shapeID=reinterpret_cast<std::uintptr_t>(choice.obj);a.path=std::move(choice.path);a.local=choice.point;
-            a.rootLocal=inv*(*p);a.fallbackValid=finite({a.rootLocal.x,a.rootLocal.y,a.rootLocal.z});a.valid=true;a.triangle=triangle;
+            if(auto local=engineLocalPoint(root.world,*p)){a.rootLocal=*local;a.fallbackValid=true;}
+            a.valid=true;a.triangle=triangle;
             if(anchorLogs++<100)REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",item.GetFormID(),score.name,score.parent,a.local.x,a.local.y,a.local.z,score.radius,score.explicitAnchor?" explicit":triangle?" triangle":" bounds fallback");
             return *p;
         }
         if(!a.fallbackValid){
-            a.rootLocal=inv*center(root,item);
-            a.fallbackValid=finite({a.rootLocal.x,a.rootLocal.y,a.rootLocal.z});
+            if(auto local=engineLocalPoint(root.world,center(root,item))){a.rootLocal=*local;a.fallbackValid=true;}
         }
     }
-    return a.fallbackValid?root.world*a.rootLocal:center(root,item);
+    return a.fallbackValid?enginePoint(root.world,a.rootLocal):center(root,item);
 }

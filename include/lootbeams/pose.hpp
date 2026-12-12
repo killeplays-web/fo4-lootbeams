@@ -17,6 +17,33 @@ inline std::optional<Mat> inverse(const Mat& m){
     for(auto row:out)if(!finite(row)||length(row)>100.f)return {};
     return out;
 }
+// Native AE NiMatrix3 storage is three padded COLUMNS, unlike the
+// row-major mathematical representation used by this module.
+inline Mat transpose(const Mat& m){
+    return {{{m[0].x,m[1].x,m[2].x},{m[0].y,m[1].y,m[2].y},{m[0].z,m[1].z,m[2].z}}};
+}
+inline Transform fromColumns(Mat columns,Vec3 translation,float scale){return {transpose(columns),translation,scale};}
+inline Mat toColumns(const Transform& t){return transpose(t.rotation);}
+inline std::optional<Vec3> localPoint(const Transform& t,Vec3 p){
+    if(!finite(p)||!finite(t.translation)||!std::isfinite(t.scale)||std::abs(t.scale)<.001f||std::abs(t.scale)>1000.f)return {};
+    auto inv=inverse(t.rotation);if(!inv)return {};
+    auto q=multiplyVector(*inv,p-t.translation)*(1.f/t.scale);
+    if(!finite(q))return {};return q;
+}
+inline std::optional<Transform> relativeTo(const Transform& parent,const Transform& child){
+    auto inv=inverse(parent.rotation);
+    auto p=localPoint(parent,child.translation);
+    if(!inv||!p||!std::isfinite(child.scale)||child.scale<=0.f)return {};
+    Mat product{};
+    auto cols=transpose(child.rotation);
+    for(unsigned i=0;i<3;++i)product[i]=multiplyVector(*inv,cols[i]);
+    return Transform{transpose(product),*p,child.scale/parent.scale};
+}
+inline Transform compose(const Transform& parent,const Transform& local){
+    auto cols=transpose(local.rotation);
+    for(auto& c:cols)c=multiplyVector(parent.rotation,c);
+    return {transpose(cols),world(parent,local.translation),parent.scale*local.scale};
+}
 inline std::optional<Transform> uprightLocal(const Transform& parent,Vec3 anchor,float scale){
     if(!finite(anchor)||!finite(parent.translation)||!std::isfinite(parent.scale)||parent.scale<.001f||parent.scale>1000.f||
        !std::isfinite(scale)||scale<=0.f)return {};

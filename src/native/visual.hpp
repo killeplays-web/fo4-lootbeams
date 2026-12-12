@@ -38,14 +38,39 @@ inline RE::NiTransform identityTransform(){
     t.rotate.entry[0]={1,0,0,0};t.rotate.entry[1]={0,1,0,0};t.rotate.entry[2]={0,0,1,0};
     t.translate={0,0,0};t.scale=1.f;return t;
 }
-inline std::optional<RE::NiTransform> uprightLocal(const RE::NiTransform& parent,RE::NiPoint3 p,float scale){
-    pose::Transform t{};t.translation={parent.translate.x,parent.translate.y,parent.translate.z};t.scale=parent.scale;
-    for(unsigned i=0;i<3;++i)t.rotation[i]={parent.rotate.entry[i][0],parent.rotate.entry[i][1],parent.rotate.entry[i][2]};
-    auto q=pose::uprightLocal(t,{p.x,p.y,p.z},scale);if(!q)return {};
+// Fallout4.exe 1.11.240 NiBound transform 0x16D5EF0 and world
+// composition 0x344820 use column-vector storage. Do not use CommonLib
+// NiTransform operator* or Invert() on these engine matrices.
+inline pose::Transform enginePose(const RE::NiTransform& t){
+    pose::Mat columns{};
+    for(unsigned i=0;i<3;++i)columns[i]={t.rotate.entry[i][0],t.rotate.entry[i][1],t.rotate.entry[i][2]};
+    return pose::fromColumns(columns,{t.translate.x,t.translate.y,t.translate.z},t.scale);
+}
+inline RE::NiTransform engineTransform(const pose::Transform& p){
     RE::NiTransform result{};
-    for(unsigned i=0;i<3;++i)result.rotate.entry[i]={q->rotation[i].x,q->rotation[i].y,q->rotation[i].z,0};
-    result.translate={q->translation.x,q->translation.y,q->translation.z};result.scale=q->scale;
+    auto columns=pose::toColumns(p);
+    for(unsigned i=0;i<3;++i)result.rotate.entry[i]={columns[i].x,columns[i].y,columns[i].z,0};
+    result.translate={p.translation.x,p.translation.y,p.translation.z};result.scale=p.scale;
     return result;
+}
+inline RE::NiPoint3 enginePoint(const RE::NiTransform& t,RE::NiPoint3 p){
+    auto q=pose::world(enginePose(t),{p.x,p.y,p.z});
+    return {q.x,q.y,q.z};
+}
+inline std::optional<RE::NiPoint3> engineLocalPoint(const RE::NiTransform& t,RE::NiPoint3 p){
+    auto q=pose::localPoint(enginePose(t),{p.x,p.y,p.z});
+    if(!q)return {};return RE::NiPoint3{q->x,q->y,q->z};
+}
+inline RE::NiTransform engineCompose(const RE::NiTransform& a,const RE::NiTransform& b){
+    return engineTransform(pose::compose(enginePose(a),enginePose(b)));
+}
+inline std::optional<RE::NiTransform> engineRelative(const RE::NiTransform& parent,const RE::NiTransform& world){
+    auto q=pose::relativeTo(enginePose(parent),enginePose(world));
+    if(!q)return {};return engineTransform(*q);
+}
+inline std::optional<RE::NiTransform> uprightLocal(const RE::NiTransform& parent,RE::NiPoint3 p,float scale){
+    auto q=pose::uprightLocal(enginePose(parent),{p.x,p.y,p.z},scale);
+    if(!q)return {};return engineTransform(*q);
 }
 inline float range=1800.f;
 inline unsigned palette=0;
@@ -449,7 +474,7 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
         detach(b);b.node=clone(model(b.tier));if(!b.node){if(failureLogs++<20)REX::WARN("Beam clone failed tier {}",b.tier);return false;}
         b.parent=RE::NiPointer<RE::NiNode>{parent};b.root=RE::NiPointer<RE::NiAVObject>{&root};
         if(!std::isfinite(root.world.scale)||std::abs(root.world.scale)<.001f){detach(b);return false;}
-        auto p=weaponAnchor(item.GetHandle().get_handle(),root,item,dt);b.centerLocal=root.world.Invert()*p;
+        auto p=weaponAnchor(item.GetHandle().get_handle(),root,item,dt);b.centerLocal=engineLocalPoint(root.world,p).value_or(RE::NiPoint3{});
         parent->AttachChild(b.node.get(),true);
         if(b.node->parent!=parent){if(failureLogs++<20)REX::WARN("Beam attach failed");detach(b);return false;}
         b.node->CullNode(false);
@@ -461,13 +486,14 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
     b.fade=std::min(target,b.fade+dt*5.f);
     auto right=beamRight({p.x,p.y,p.z},{eye.x,eye.y,eye.z},cameraRight);
     RE::NiTransform want{};
-    want.rotate.entry[0]={right.x,-right.y,0,0};
-    want.rotate.entry[1]={right.y,right.x,0,0};
+    want.rotate.entry[0]={right.x,right.y,0,0};
+    want.rotate.entry[1]={-right.y,right.x,0,0};
     want.rotate.entry[2]={0,0,1,0};
     want.translate=p;
     // Scale easing avoids shared shader/material writes between cloned instances.
     want.scale=std::max(.45f,b.fade)*(1.f+.015f*std::sin(phase*2.f));
-    b.node->local=parent->world.Invert()*want;
+    auto local=engineRelative(parent->world,want);if(!local)return false;
+    b.node->local=*local;
     unsigned i=0;
     for(auto& child:b.node->children){
         if(!child)continue;
@@ -496,7 +522,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     if(anchor&&anchor->parent!=world)clear();
     auto eye=camera->world.translate;
     auto& matrix=camera->world.rotate.entry;
-    Vec3 cr{matrix[0][0],matrix[1][0],matrix[2][0]};
+    Vec3 cr{matrix[0][0],matrix[0][1],matrix[0][2]};
     static float phase=0;phase=std::fmod(phase+dt,1000.f);
     std::unordered_set<Key> keep,keepArt,keepPlaced;
     unsigned artBudget=2;
@@ -535,7 +561,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(keep.size()<maxBeams&&useArt&&wanted.contains(s.candidate.key)){
             // Prefer the cached mesh-root local anchor rather than reconstructing
             // it from separately sampled world transforms during physics motion.
-            auto localAnchor=root->world.Invert()*p;
+            auto localAnchor=engineLocalPoint(root->world,p).value_or(RE::NiPoint3{});
             if(auto it=weaponAnchors.find(s.candidate.key);it!=weaponAnchors.end()&&
                 it->second.rootID==reinterpret_cast<std::uintptr_t>(root)&&
                 it->second.formID==ref->GetFormID()&&it->second.fallbackValid)
