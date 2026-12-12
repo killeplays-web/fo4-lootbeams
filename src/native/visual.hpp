@@ -24,8 +24,6 @@ inline bool enabled=true, particles=false;
 inline bool debugLog=true;
 inline bool worldRootBackend=false;
 inline bool placedBackend=true;
-inline bool artBackend=false;
-inline bool lateArtSync=true;
 inline bool solidProbe=false;
 inline bool follow3D=true,latePlacedSync=true;
 inline std::recursive_mutex placedMutex;
@@ -87,10 +85,10 @@ inline void loadConfig(const settings::Values& values){
  auto n=[&](const char* key,int fallback,int lo,int hi){return settings::number(values,std::string("main:")+key,fallback,lo,hi);};
  enabled=n("bEnabled",1,0,1);particles=n("bParticles",0,0,1);
  debugLog=n("bDebugLog",1,0,1);worldRootBackend=n("bWorldRootBackend",0,0,1);
- placedBackend=n("bNativeBeamRefs",1,0,1);artBackend=false;
+ placedBackend=n("bNativeBeamRefs",1,0,1);
  if(n("bNativeArtObjects",0,0,1)){placedBackend=true;REX::WARN("Native art attachment retired in v0.3.3; using placed beams");}
  solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
- lateArtSync=n("bLateArtSync",1,0,1);latePlacedSync=n("bLatePlacedSync",1,0,1);
+ latePlacedSync=n("bLatePlacedSync",1,0,1);
  maxBeams=n("iMaxBeams",32,1,40);maxLights=n("iMaxLights",4,0,64);
  minTier=n("iMinimumRarity",0,0,4);range=static_cast<float>(n("iDistance",1800,300,3000));
  palette=n("iColorPalette",0,0,3);
@@ -221,12 +219,14 @@ struct Placed {
     RE::NiPoint3 lateLocal{};
     float lateScale=1.f;
     RE::TESFormID lateForm=0;
+    RE::ObjectRefHandle lateHandle{};
+    Clock::time_point lateUntil{};
 };
 inline std::array<std::array<Placed,8>,21> placed;
 inline unsigned placedLogs=0;
 struct Recovery {unsigned attempts=0;Clock::time_point expires{};};
 inline std::unordered_map<Key,Recovery> recoveries;
-inline void resetLate(Placed& b){b.lateWeapon.reset();b.lateMesh.reset();b.lateBeam.reset();b.lateForm=0;}
+inline void resetLate(Placed& b){b.lateWeapon.reset();b.lateMesh.reset();b.lateBeam.reset();b.lateForm=0;b.lateHandle=RE::ObjectRefHandle{};b.lateUntil={};}
 inline void offPlaced(Placed& b){
     resetLate(b);
     if(b.key||(b.ref&&!b.ref->IsDisabled())){
@@ -283,7 +283,7 @@ inline void styleBeam(RE::NiAVObject* root,unsigned tier,float phase,bool probe)
             }
 
 }
-#include "native_art.inc"
+#include "legacy_cleanup.inc"
 
 inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 p,RE::NiPoint3 eye,Vec3 cameraRight,float phase,float fade){
     auto cell=item.GetParentCell();if(!b.ref||!cell)return false;
@@ -389,7 +389,7 @@ inline void clear(){
     lateSession.store(false,std::memory_order_release);
     std::lock_guard lock(placedMutex);
     for(auto& [k,b]:beams)detach(b);
-    beams.clear();recoveries.clear();clearArts();
+    beams.clear();recoveries.clear();
     if(anchor&&anchor->parent)anchor->parent->DetachChild(anchor.get());
     anchor.reset();
     for(auto& l:lights)off(l);
@@ -524,14 +524,13 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     auto& matrix=camera->world.rotate.entry;
     Vec3 cr{matrix[0][0],matrix[0][1],matrix[0][2]};
     static float phase=0;phase=std::fmod(phase+dt,1000.f);
-    std::unordered_set<Key> keep,keepArt,keepPlaced;
-    unsigned artBudget=2;
+    std::unordered_set<Key> keep,keepPlaced;
     struct Live {Key key;unsigned tier;RE::NiPointer<RE::TESObjectREFR> ref;RE::NiPoint3 p;float fade;};
     std::vector<Live> live;std::vector<Candidate> candidates;
     // Retain only references whose palette and backend are still wanted.
     // This also handles palette swaps without destroying unrelated lights.
     std::unordered_map<Key,unsigned> wanted;
-    if(placedBackend||artBackend){
+    if(placedBackend){
         std::array<unsigned,21> counts{};
         for(auto& s:snaps){
             if(wanted.size()>=maxBeams)break;
@@ -548,7 +547,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
     for(unsigned group=0;group<placed.size();++group)for(auto& b:placed[group])if(b.key){
         auto it=wanted.find(b.key);if(it==wanted.end()||it->second!=group)offPlaced(b);
     }
-    if((placedBackend||artBackend)&&!beams.empty()){for(auto& [k,b]:beams)detach(b);beams.clear();}
+    if((placedBackend)&&!beams.empty()){for(auto& [k,b]:beams)detach(b);beams.clear();}
     for(auto& s:snaps){
         unsigned tier=static_cast<unsigned>(s.rating.tier);if(tier<minTier||tier>=styles.size())continue;
         auto ref=s.handle.get();
@@ -557,26 +556,14 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         auto p=weaponAnchor(s.candidate.key,*root,*ref,dt);float d=distance(p,eye);
         if(!std::isfinite(d)||d>=range)continue;
         auto bp=p;float fade=distanceFade(d,range*.76f,range);
-        bool useArt=artBackend&&!solidProbe;
-        if(keep.size()<maxBeams&&useArt&&wanted.contains(s.candidate.key)){
-            // Prefer the cached mesh-root local anchor rather than reconstructing
-            // it from separately sampled world transforms during physics motion.
-            auto localAnchor=engineLocalPoint(root->world,p).value_or(RE::NiPoint3{});
-            if(auto it=weaponAnchors.find(s.candidate.key);it!=weaponAnchors.end()&&
-                it->second.rootID==reinterpret_cast<std::uintptr_t>(root)&&
-                it->second.formID==ref->GetFormID()&&it->second.fallbackValid)
-                localAnchor=it->second.rootLocal;
-            const auto result=updateArt(s.candidate.key,tier,*ref,*root,p,localAnchor,phase+float(s.candidate.key%101)*.1f,fade,artBudget);
-            if(result!=ArtResult::fallback){keepArt.insert(s.candidate.key);keep.insert(s.candidate.key);}
-        }
-        if(!keepArt.contains(s.candidate.key)&&keep.size()<maxBeams&&(placedBackend||useArt)&&wanted.contains(s.candidate.key)){
+        if(keep.size()<maxBeams&&placedBackend&&wanted.contains(s.candidate.key)){
             auto& group=placed[solidProbe?5:modelIndex(tier)];
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.ref&&!b.key&&now>=b.available&&b.ref->IsDisabled();});
             if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade)){
                 bindLate(*slot,*root,*ref,p,fade);keep.insert(s.candidate.key);keepPlaced.insert(s.candidate.key);
             }
-        }else if(!placedBackend&&!artBackend&&keep.size()<maxBeams){
+        }else if(!placedBackend&&keep.size()<maxBeams){
             auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
             if(place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d)){
                 keep.insert(s.candidate.key);bp=p;fade=b.fade;
@@ -590,7 +577,6 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(!keep.contains(it->first)){detach(it->second);it=beams.erase(it);}else ++it;
     }
     for(auto& group:placed)for(auto& b:group)if(b.key&&!keepPlaced.contains(b.key))offPlaced(b);
-    pruneArts(keepArt,now);
     auto keys=select(candidates,lightPct>0.f?maxLights:0,std::min(range,850.f),true);
     for(auto& l:lights)if(l.key&&std::find(keys.begin(),keys.end(),l.key)==keys.end())off(l);
     unsigned activationBudget=4,refreshBudget=2;

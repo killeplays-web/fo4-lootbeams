@@ -56,7 +56,14 @@ inline void loadConfig(const settings::Values& values){
  REX::INFO("Enemy weapon drops: {}",on?"enabled (experimental)":"disabled");
 }
 inline void begin(const settings::Values& values){clear();loadConfig(values);session=true;}
-struct StackChoice { RE::TESBoundObject* base; std::uint32_t index; std::uint32_t count; };
+inline std::vector<std::uint32_t> attachments(const RE::ExtraDataList* extra){
+    std::vector<std::uint32_t> ids;
+    if(extra)if(auto mods=extra->GetByType<RE::BGSObjectInstanceExtra>();mods&&mods->values)
+        for(auto& entry:mods->GetIndexData())if(!entry.disabled)ids.push_back(entry.objectID);
+    std::sort(ids.begin(),ids.end());
+    return ids;
+}
+struct StackChoice { RE::TESBoundObject* base; std::uint32_t index; std::uint32_t count; std::vector<std::uint32_t> mods; };
 inline unsigned excludedDropLogs=0;
 inline std::optional<StackChoice> choose(RE::Actor& actor,const std::unordered_set<RE::TESBoundObject*>& skipped){
     auto list=actor.inventoryList;
@@ -70,7 +77,7 @@ inline std::optional<StackChoice> choose(RE::Actor& actor,const std::unordered_s
         for(auto stack=item.stackData.get();stack;stack=stack->nextStack.get(),++index){
             if(!stack->GetCount())continue;
             if(weaponfilter::eligible(*weapon,stack->extra.get(),true))
-                return StackChoice{base,index,stack->GetCount()};
+                return StackChoice{base,index,stack->GetCount(),attachments(stack->extra.get())};
             if(excludedDropLogs++<60)REX::INFO("Death drop filtered {:08X} on actor {:08X}: non-loot or non-droppable weapon",base->GetFormID(),actor.GetFormID());
         }
     }
@@ -111,6 +118,12 @@ inline void drop(RE::Actor& actor){
             REX::WARN("Death drop stopped: uncertain engine result for {:08X}, before {}, after {}",c->base->GetFormID(),before,after);
             break; // never spawn a replacement or retry an uncertain result
         }
+        auto world=result.get();
+        if(!world||world->GetObjectReference()!=c->base||attachments(world->extraList.get())!=c->mods){
+            REX::WARN("Drop {:08X}: base or OMOD preservation unconfirmed, stopping without retry",c->base->GetFormID());
+            break;
+        }
+        REX::INFO("Drop {:08X}: base and {} active OMODs match original stack",c->base->GetFormID(),c->mods.size());
         ++dropped;
         if(droppedHandles.size()<128)droppedHandles.push_back(result);
         if(impulseStrength&&launches.size()<128){auto now=Clock::now();launches.push_back({result,.24f*std::cos(a),.24f*std::sin(a),now+50ms,now+1500ms});}

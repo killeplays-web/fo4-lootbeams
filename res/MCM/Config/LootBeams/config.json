@@ -208,7 +208,7 @@
         {
           "id": "bLatePlacedSync:Main",
           "text": "Render-synchronized follow (experimental)",
-          "help": "Correct the beam origin using the current weapon mesh at native render preparation. Requires Smooth follow. Disable if it causes instability; task updates remain available.",
+          "help": "Correct the beam origin using the current weapon mesh at native render preparation. Requires Smooth follow. Restart the game to install or fully remove this hook. Task updates remain available.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"

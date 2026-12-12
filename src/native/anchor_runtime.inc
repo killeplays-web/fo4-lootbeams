@@ -99,7 +99,7 @@ inline std::string anchorName(RE::NiAVObject& obj){
 inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR& item,float /*dt*/){
     auto& a=weaponAnchors[key];const auto now=Clock::now();
     const auto id=reinterpret_cast<std::uintptr_t>(&root);
-    if(!validTransform(root.world))return center(root,item);
+    if(!validTransform(root.world)){a={};return center(root,item);}
     if(a.rootID!=id||a.formID!=item.GetFormID()){
         a={};a.rootID=id;a.formID=item.GetFormID();
     }
@@ -134,7 +134,7 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         std::vector<unsigned> path;unsigned budget=256;
 
         auto visit=[&](auto&& self,RE::NiAVObject* obj,const std::string& parent,unsigned depth)->void{
-            if(!obj||!budget||depth>12||(obj!=&root&&isOwnedArtRoot(obj)))return;
+            if(!obj||!budget||depth>12)return;
             --budget;
             const auto name=anchorName(*obj);
             const bool explicitAnchor=anchoring::explicitName(name);

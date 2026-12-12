@@ -17,6 +17,8 @@ inline void bindLate(Placed& b,RE::NiAVObject& weapon,RE::TESObjectREFR& item,RE
     b.lateWeapon.reset(&weapon);b.lateMesh.reset(mesh);b.lateBeam.reset(beam);
     b.lateLocal=local;b.lateScale=(solidProbe?1.f:heightPct/75.f)*std::max(.85f,fade);
     b.lateForm=item.GetFormID();
+    b.lateHandle=item.GetHandle();
+    b.lateUntil=Clock::now()+std::chrono::milliseconds(150);
 }
 inline bool inTree(const RE::NiAVObject* node,const RE::NiAVObject* root){
     for(unsigned i=0;node&&i<64;++i,node=node->parent)if(node==root)return true;
@@ -39,10 +41,13 @@ inline void lateRenderPrep(RE::Main* main,std::uint32_t flags){
             ++lateFrames;
             auto world=RE::Main::GetWorldRootNode();
             auto camera=RE::Main::WorldRootCamera();
+            auto now=Clock::now();
             if(world&&camera)for(auto& group:placed)for(auto& b:group){
                 if(!b.key||!b.lateWeapon||!b.lateMesh||!b.lateBeam)continue;
                 auto weapon=b.lateWeapon.get(),mesh=b.lateMesh.get(),beam=b.lateBeam.get();
-                if(!beam->parent||!inTree(weapon,world)||!inTree(beam,world)||
+                // Never resolve handles or release the last scene pointer under the render lock.
+                if(now>b.lateUntil||!b.lateForm||b.lateHandle.get_handle()!=b.key||
+                    !beam->parent||!inTree(weapon,world)||!inTree(beam,world)||
                     !inTree(mesh,weapon)||!validTransform(mesh->world)){++lateInvalid;continue;}
                 auto p=meshWorldPoint(*mesh,b.lateLocal);
                 if(!p){++lateInvalid;continue;}

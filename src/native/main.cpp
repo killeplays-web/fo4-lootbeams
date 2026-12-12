@@ -12,6 +12,7 @@
 namespace {
 using namespace lootbeams;
 using namespace std::chrono_literals;
+std::atomic_uint64_t generation{0};
 std::atomic_bool active{false}, queued{false}, started{false};
 Calibration calibration;
 std::unordered_set<Key> reported;
@@ -143,9 +144,9 @@ void loop(){
         if(!active.load()||queued.exchange(true))continue;
         auto tasks=F4SE::GetTaskInterface();
         if(!tasks){queued=false;continue;}
-        tasks->AddTask([]{
+        tasks->AddTask([epoch=generation.load()]{
             struct Reset{~Reset(){queued=false;}} reset;
-            if(!active.load())return;
+            if(!active.load()||generation.load()!=epoch)return;
             using Clock=std::chrono::steady_clock;
             static auto last=Clock::now(),lastScan=last-1s,lastConfig=last-2s;
             auto now=Clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;
@@ -170,10 +171,10 @@ void message(F4SE::MessagingInterface::Message* m){
         if(!started.exchange(true))std::thread(loop).detach();
         break;
     case F4SE::MessagingInterface::kPreLoadGame:
-        active=false;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
+        active=false;++generation;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
+        ++generation;visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
     default:break;
     }
 }
@@ -184,7 +185,9 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se){
     auto messaging=F4SE::GetMessagingInterface();
     if(!messaging||!F4SE::GetTaskInterface())return false;
     if(!messaging->RegisterListener(message))return false;
-    visual::installLatePlacedHook();
+    if(settings::number(settings::read(),"main:bLatePlacedSync",1,0,1))
+        visual::installLatePlacedHook();
+    else REX::INFO("Render follow hook skipped at startup");
     REX::INFO("LootBeams native runtime initialized");
     return true;
 }
