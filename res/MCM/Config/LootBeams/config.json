@@ -204,6 +204,15 @@
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
+        },
+        {
+          "id": "bLatePlacedSync:Main",
+          "text": "Render-synchronized follow (experimental)",
+          "help": "Correct the beam origin using the current weapon mesh at native render preparation. Requires Smooth follow. Disable if it causes instability; task updates remain available.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
         }
       ]
     },

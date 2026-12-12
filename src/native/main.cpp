@@ -153,7 +153,7 @@ void loop(){
             if(!ui||!player||!player->GetParentCell()||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
                 visual::clear();visual::weaponAnchors.clear();snapshot.clear();lastScan=now-1s;return;
             }
-            if(ui->menuMode>0){lastScan=now-1s;lastConfig=now-2s;return;}
+            if(ui->menuMode>0){visual::lateSession.store(false,std::memory_order_release);lastScan=now-1s;lastConfig=now-2s;return;}
             if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;lastScan=now-1s;}}
             if(now-lastScan>=250ms){scan();lastScan=now;}
             deathdrop::tickLaunches();
@@ -184,6 +184,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se){
     auto messaging=F4SE::GetMessagingInterface();
     if(!messaging||!F4SE::GetTaskInterface())return false;
     if(!messaging->RegisterListener(message))return false;
+    visual::installLatePlacedHook();
     REX::INFO("LootBeams native runtime initialized");
     return true;
 }

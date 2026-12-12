@@ -4,6 +4,7 @@
 #include "lootbeams/core.hpp"
 #include "lootbeams/anchor.hpp"
 #include "lootbeams/surface.hpp"
+#include "lootbeams/pose.hpp"
 #include <cstring>
 #include <atomic>
 #include <mutex>
@@ -26,7 +27,26 @@ inline bool placedBackend=true;
 inline bool artBackend=false;
 inline bool lateArtSync=true;
 inline bool solidProbe=false;
-inline bool follow3D=true;
+inline bool follow3D=true,latePlacedSync=true;
+inline std::recursive_mutex placedMutex;
+inline std::atomic_bool lateSession{false};
+inline thread_local bool insideVisualTask=false;
+inline bool lateHookInstalled=false;
+inline std::atomic_uint64_t lateFrames{0},lateCorrections{0},lateBusy{0},lateInvalid{0};
+inline RE::NiTransform identityTransform(){
+    RE::NiTransform t{};
+    t.rotate.entry[0]={1,0,0,0};t.rotate.entry[1]={0,1,0,0};t.rotate.entry[2]={0,0,1,0};
+    t.translate={0,0,0};t.scale=1.f;return t;
+}
+inline std::optional<RE::NiTransform> uprightLocal(const RE::NiTransform& parent,RE::NiPoint3 p,float scale){
+    pose::Transform t{};t.translation={parent.translate.x,parent.translate.y,parent.translate.z};t.scale=parent.scale;
+    for(unsigned i=0;i<3;++i)t.rotation[i]={parent.rotate.entry[i][0],parent.rotate.entry[i][1],parent.rotate.entry[i][2]};
+    auto q=pose::uprightLocal(t,{p.x,p.y,p.z},scale);if(!q)return {};
+    RE::NiTransform result{};
+    for(unsigned i=0;i<3;++i)result.rotate.entry[i]={q->rotation[i].x,q->rotation[i].y,q->rotation[i].z,0};
+    result.translate={q->translation.x,q->translation.y,q->translation.z};result.scale=q->scale;
+    return result;
+}
 inline float range=1800.f;
 inline unsigned palette=0;
 inline float heightPct=75.f,widthPct=90.f,haloPct=100.f,corePct=100.f,glowPct=100.f,lightPct=100.f,lightRangePct=100.f;
@@ -38,13 +58,14 @@ inline constexpr std::array<std::array<Color,5>,3> accessibleColors{{
 inline Color rarityColor(unsigned tier){return palette&&tier<5?accessibleColors[palette-1][tier]:styles[tier].color;}
 inline unsigned modelIndex(unsigned tier){return palette&&tier<5?6+(palette-1)*5+tier:tier;}
 inline void loadConfig(const settings::Values& values){
+ std::lock_guard lock(placedMutex);
  auto n=[&](const char* key,int fallback,int lo,int hi){return settings::number(values,std::string("main:")+key,fallback,lo,hi);};
  enabled=n("bEnabled",1,0,1);particles=n("bParticles",0,0,1);
  debugLog=n("bDebugLog",1,0,1);worldRootBackend=n("bWorldRootBackend",0,0,1);
  placedBackend=n("bNativeBeamRefs",1,0,1);artBackend=false;
  if(n("bNativeArtObjects",0,0,1)){placedBackend=true;REX::WARN("Native art attachment retired in v0.3.3; using placed beams");}
  solidProbe=n("bSolidBeamProbe",0,0,1);follow3D=n("bSmoothFollow",1,0,1);
- lateArtSync=n("bLateArtSync",1,0,1);
+ lateArtSync=n("bLateArtSync",1,0,1);latePlacedSync=n("bLatePlacedSync",1,0,1);
  maxBeams=n("iMaxBeams",32,1,40);maxLights=n("iMaxLights",4,0,64);
  minTier=n("iMinimumRarity",0,0,4);range=static_cast<float>(n("iDistance",1800,300,3000));
  palette=n("iColorPalette",0,0,3);
@@ -169,14 +190,20 @@ struct Placed {
     Clock::time_point last{},assigned{},available{};
     bool seen3D=false, warned=false;
     Clock::time_point nextDiagnostic{};
-    RE::NiPoint3 lastAnchor{};
+    RE::NiPoint3 lastAnchor{},logicalRoot{};
     bool sampled=false;
+    RE::NiPointer<RE::NiAVObject> lateWeapon,lateMesh,lateBeam;
+    RE::NiPoint3 lateLocal{};
+    float lateScale=1.f;
+    RE::TESFormID lateForm=0;
 };
 inline std::array<std::array<Placed,8>,21> placed;
 inline unsigned placedLogs=0;
 struct Recovery {unsigned attempts=0;Clock::time_point expires{};};
 inline std::unordered_map<Key,Recovery> recoveries;
+inline void resetLate(Placed& b){b.lateWeapon.reset();b.lateMesh.reset();b.lateBeam.reset();b.lateForm=0;}
 inline void offPlaced(Placed& b){
+    resetLate(b);
     if(b.key||(b.ref&&!b.ref->IsDisabled())){
         if(b.ref&&!b.ref->IsDisabled())b.ref->Disable();
         b.available=Clock::now()+std::chrono::milliseconds(750);
@@ -240,6 +267,11 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
     const bool changed=b.key!=key||b.cell!=cell||b.ref->IsDisabled();
     auto delta=b.pos-p;
     float moved=std::hypot(delta.x,delta.y,delta.z);
+    auto weapon3D=item.Get3D();
+    auto rootPosition=weapon3D?weapon3D->world.translate:p;
+    if(!finite({rootPosition.x,rootPosition.y,rootPosition.z}))rootPosition=p;
+    auto travel=rootPosition-b.logicalRoot;
+    float rootMoved=std::hypot(travel.x,travel.y,travel.z);
     if(changed){
         // Never disable and re-enable a live reference in the same frame.
         if(b.key||(b.ref&&!b.ref->IsDisabled())){offPlaced(b);return false;}
@@ -249,18 +281,18 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
         std::uint32_t target=0;RE::NiPoint3 rot{};
         move(b.ref,&target,cell,cell->IsInterior()?nullptr:cell->worldSpace,&p,&rot);
         b.ref->Enable(false);
-        b.key=key;b.cell=cell;b.pos=p;b.last=now;b.assigned=now;
+        b.key=key;b.cell=cell;b.pos=p;b.logicalRoot=rootPosition;b.last=now;b.assigned=now;
         if(debugLog&&changed&&placedLogs++<60)REX::INFO("Native beam ref {:08X} -> weapon {:08X}, at ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),item.GetFormID(),p.x,p.y,p.z);
     }
     // Rotation around a remote pivot should not repeatedly dirty the
     // reference's saved location. Reconcile streaming position only when
     // significantly displaced; exact visual pose is updated below.
     const bool has3D=b.ref->Get3D()!=nullptr;
-    if(!changed && moved>(follow3D&&has3D?24.f:1.f) &&
-       now-b.last>=std::chrono::milliseconds(follow3D&&has3D?250:50)){
+    if(!changed && (follow3D&&has3D?rootMoved>48.f:moved>1.f) &&
+       now-b.last>=std::chrono::milliseconds(follow3D&&has3D?500:50)){
         b.ref->SetLocationOnReference(p);
         if(!follow3D||!has3D)b.ref->Update3DPosition(false);
-        b.pos=p;b.last=now;
+        b.pos=p;b.logicalRoot=rootPosition;b.last=now;
     }
     auto loaded=b.ref->Get3D();
     if(loaded&&loaded->parent){
@@ -290,7 +322,9 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
                     REX::WARN("Placed beam pre-update drift {:08X}: {:.2f} units",item.GetFormID(),drift);
                 }
             }
-            root->local=root->parent->world.Invert()*want;
+            auto local=uprightLocal(root->parent->world,want.translate,want.scale);
+            if(!local){if(now>=b.nextDiagnostic){b.nextDiagnostic=now+std::chrono::seconds(3);REX::WARN("Invalid beam parent transform {:08X}",item.GetFormID());}return true;}
+            root->local=*local;
             styleBeam(root,tier,phase,solidProbe);
             RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();
             root->Update(update);
@@ -327,6 +361,8 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
 }
 
 inline void clear(){
+    lateSession.store(false,std::memory_order_release);
+    std::lock_guard lock(placedMutex);
     for(auto& [k,b]:beams)detach(b);
     beams.clear();recoveries.clear();clearArts();
     if(anchor&&anchor->parent)anchor->parent->DetachChild(anchor.get());
@@ -335,6 +371,7 @@ inline void clear(){
     for(auto& tier:placed)for(auto& b:tier)offPlaced(b);
 }
 inline void initLights(){
+    std::lock_guard lock(placedMutex);
     auto d=RE::TESDataHandler::GetSingleton();if(!d)return;
     constexpr std::array<unsigned,4> bases{0x800,0x803,0x805,0x807};
     constexpr std::array<unsigned,4> refs{0x802,0x804,0x806,0x808};
@@ -402,6 +439,7 @@ inline RE::NiPoint3 center(RE::NiAVObject& root,RE::TESObjectREFR& item){
     return p;
 }
 #include "anchor_runtime.inc"
+#include "late_placed.inc"
 
 inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoint3 eye,Vec3 cameraRight,float dt,float phase,float d){
     auto parent=worldRootBackend?worldAnchor():root.parent;
@@ -447,6 +485,9 @@ inline bool place(Beam& b,RE::NiAVObject& root,RE::TESObjectREFR& item,RE::NiPoi
 }
 template<class Snapshot>
 void tick(const std::vector<Snapshot>& snaps,float dt){
+    std::lock_guard lock(placedMutex);
+    struct TaskGuard {TaskGuard(){insideVisualTask=true;}~TaskGuard(){insideVisualTask=false;}} taskGuard;
+    lateSession.store(false,std::memory_order_release);
     if(!enabled){clear();weaponAnchors.clear();return;}
     auto now=Clock::now();
     std::erase_if(recoveries,[&](auto& e){return e.second.expires<=now;});
@@ -506,7 +547,9 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
             auto& group=placed[solidProbe?5:modelIndex(tier)];
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.ref&&!b.key&&now>=b.available&&b.ref->IsDisabled();});
-            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade)){keep.insert(s.candidate.key);keepPlaced.insert(s.candidate.key);}
+            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade)){
+                bindLate(*slot,*root,*ref,p,fade);keep.insert(s.candidate.key);keepPlaced.insert(s.candidate.key);
+            }
         }else if(!placedBackend&&!artBackend&&keep.size()<maxBeams){
             auto& b=beams[s.candidate.key];if(b.tier!=tier){detach(b);b.tier=tier;b.fade=0;}
             if(place(b,*root,*ref,eye,cr,dt,phase+float(s.candidate.key%101)*.1f,d)){
@@ -531,6 +574,12 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         auto slot=std::find_if(lights.begin(),lights.end(),[&](auto& l){return l.key==key;});
         if(slot==lights.end())slot=std::find_if(lights.begin(),lights.end(),[&](auto& l){return !l.key&&l.ref&&now>=l.available&&l.ref->IsDisabled();});
         if(slot!=lights.end())setLight(*slot,key,item->tier,*item->ref,item->p,item->fade,activationBudget,refreshBudget);
+    }
+    lateSession.store(lateHookInstalled&&latePlacedSync&&follow3D&&placedBackend&&!keepPlaced.empty(),std::memory_order_release);
+    static Clock::time_point nextReport{};
+    if(lateHookInstalled&&latePlacedSync&&now>=nextReport){
+        nextReport=now+std::chrono::seconds(5);
+        REX::INFO("Placed late follow: frames {}, corrections {}, busy {}, invalid {}, active {}",lateFrames.load(),lateCorrections.load(),lateBusy.load(),lateInvalid.load(),keepPlaced.size());
     }
 }
 }

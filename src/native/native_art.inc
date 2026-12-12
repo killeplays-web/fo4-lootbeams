@@ -103,7 +103,7 @@ inline void sceneWorldHook(RE::NiAVObject* root,RE::NiUpdateData* data){
             if(weapon&&artTransformValid(weapon->world)&&artTransformValid(root->parent->world)){
                 // Parent world transform is now current in the normal downward pass.
                 // Do not overwrite world or previousWorld: let the engine calculate both.
-                RE::NiTransform want=RE::NiTransform::IDENTITY;
+                RE::NiTransform want=identityTransform();
                 want.translate=weapon->world*a.local;want.scale=a.scale;
                 auto local=root->parent->world.Invert()*want;
                 if(root->parent==weapon)local.translate=a.local;

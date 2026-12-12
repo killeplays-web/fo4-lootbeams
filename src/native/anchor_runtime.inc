@@ -74,7 +74,7 @@ inline RE::NiAVObject* resolveAnchor(RE::NiAVObject& root,const std::vector<unsi
     return obj;
 }
 inline std::optional<RE::NiTransform> anchorRelative(RE::NiAVObject& root,RE::NiAVObject& shape){
-    RE::NiTransform relative=RE::NiTransform::IDENTITY;
+    RE::NiTransform relative=identityTransform();
     RE::NiAVObject* obj=&shape;
     unsigned depth=0;
     while(obj!=&root){
