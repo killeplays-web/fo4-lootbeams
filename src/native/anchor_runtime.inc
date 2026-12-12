@@ -108,8 +108,8 @@ inline RE::NiPoint3 weaponAnchor(Key key,RE::NiAVObject& root,RE::TESObjectREFR&
         auto obj=resolveAnchor(root,a.path);
         if(obj&&reinterpret_cast<std::uintptr_t>(obj)==a.shapeID){
             if(auto p=meshWorldPoint(*obj,a.local)){
-                if(auto local=engineLocalPoint(root.world,*p)){a.rootLocal=*local;a.fallbackValid=true;}
                 if(now>=a.nextMismatch){
+                    if(auto local=engineLocalPoint(root.world,*p)){a.rootLocal=*local;a.fallbackValid=true;}
                     a.nextMismatch=now+std::chrono::seconds(3);
                     if(auto relative=anchorRelative(root,*obj)){
                         auto predicted=enginePoint(root.world,enginePoint(*relative,a.local));

@@ -78,7 +78,7 @@ inline float distanceFade(float d,float nearEnd,float farEnd) {
     return 1-t*t*(3-2*t);
 }
 using Key=std::uint64_t; // opaque handle token; adapter must validate its generation.
-struct Candidate { Key key; Tier tier; float distance; bool alreadyLit=false; };
+struct Candidate { Key key; Tier tier; float distance; bool alreadyLit=false,visible=true; };
 inline std::vector<Key> select(std::span<const Candidate> items,unsigned limit,float maxDistance,bool lights) {
     std::vector<Candidate> valid;
     if(!std::isfinite(maxDistance)||maxDistance<=0||limit==0) return {};
@@ -88,7 +88,7 @@ inline std::vector<Key> select(std::span<const Candidate> items,unsigned limit,f
     auto priority=[&](Candidate c){
         float near=1-c.distance/maxDistance;
         return near*(lights?.70f:.90f)+static_cast<unsigned>(c.tier)/5.f*(lights?.30f:.10f)
-               +(lights&&c.alreadyLit?.07f:0.f);
+               +(lights&&c.alreadyLit?.10f:0.f)-(lights&&!c.visible?.22f:0.f);
     };
     std::sort(valid.begin(),valid.end(),[&](auto a,auto b){
         const auto x=priority(a),y=priority(b);

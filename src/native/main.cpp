@@ -16,11 +16,9 @@ std::atomic_uint64_t generation{0};
 std::atomic_bool active{false}, queued{false}, started{false};
 Calibration calibration;
 std::unordered_set<Key> reported;
-std::unordered_map<Key,RE::ObjectRefHandle> recentDrops;
-std::unordered_map<Key,std::chrono::steady_clock::time_point> dropExpiry;
 float radius=1800.f;
 constexpr auto runtime=REL::Version{1,11,240,0};
-struct Snapshot { RE::ObjectRefHandle handle; Candidate candidate; Rating rating; Vec3 position; };
+struct Snapshot { RE::ObjectRefHandle handle; Candidate candidate; Rating rating; RE::TESFormID form; float age; };
 std::vector<Snapshot> snapshot; // main-thread only, no owning scene pointers
 using Data=RE::TESObjectWEAP::InstanceData;
 Category category(RE::TESObjectWEAP& w,const Data& d){
@@ -71,6 +69,8 @@ void calibrate(){
     calibration.finish();
     REX::INFO("Calibrated {} weapon base forms",count);
 }
+void scan();
+#include "tracking.inc"
 void scan(){
     snapshot.clear();
     if(!active.load())return;
@@ -78,7 +78,7 @@ void scan(){
     auto tes=RE::TES::GetSingleton();
     auto ui=RE::UI::GetSingleton();
     if(!player||!tes||!player->GetParentCell()||!ui||ui->menuMode>0||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu")))return;
-    deathdrop::tick();
+
     auto at=player->GetPosition();
     std::vector<Snapshot> found;
     auto inspect=[&](RE::TESObjectREFR* ref){
@@ -105,20 +105,13 @@ void scan(){
         auto m=calibration.evaluate(category(*w,*d),s,hasInstance?improvement(stats(w->weaponData),s):std::nullopt,legendary(extra));
         auto r=rate(m);
         Key id=h.get_handle();if(!id)return Result::kContinue;
-        found.push_back({h,{id,r.tier,dist,false},r,{p.x,p.y,p.z}});
+        auto it=fresh.find(id);
+        float age=it==fresh.end()?10.f:std::chrono::duration<float>(Clock::now()-it->second).count();
+        found.push_back({h,{id,r.tier,dist,false},r,ref->GetFormID(),age});
         return Result::kContinue;
     };
-    // The range helper prefilters on the reference position, which can lag
-    // physics. Inspect loaded references using their actual 3D world position.
-    tes->ForEachReference(inspect);
-    auto nowTime=std::chrono::steady_clock::now();
-    for(auto h:deathdrop::droppedHandles){auto k=h.get_handle();recentDrops[k]=h;dropExpiry[k]=nowTime+30s;}
-    deathdrop::droppedHandles.clear();
-    for(auto it=recentDrops.begin();it!=recentDrops.end();){
-        if(dropExpiry[it->first]<nowTime){dropExpiry.erase(it->first);it=recentDrops.erase(it);continue;}
-        if(auto ref=it->second.get())inspect(ref.get());
-        ++it;
-    }
+    for(auto& [id,handle]:tracked)if(auto ref=handle.get())inspect(ref.get());
+    auto nowTime=Clock::now();
     // Keep bounded nearest set; sort once, avoid a quadratic lookup.
     std::sort(found.begin(),found.end(),[](auto& a,auto& b){
         float pa=.90f*(1-a.candidate.distance/radius)+.10f*static_cast<unsigned>(a.candidate.tier)/5.f;
@@ -128,14 +121,14 @@ void scan(){
     std::unordered_set<Key> now;
     for(auto& s:found){
         if(!now.insert(s.candidate.key).second)continue;
-        if(!reported.contains(s.candidate.key))
+        if(visual::debugLog&&!reported.contains(s.candidate.key))
             REX::INFO("Weapon handle {:08X}: tier {}, score {:.2f}, evidence {:.2f}, distance {:.0f}",s.candidate.key,static_cast<unsigned>(s.rating.tier),s.rating.score,s.rating.coverage,s.candidate.distance);
         snapshot.push_back(s);
         if(snapshot.size()==64)break;
     }
     reported=std::move(now);
     static auto lastLog=std::chrono::steady_clock::time_point{};
-    if(visual::debugLog&&nowTime-lastLog>10s){lastLog=nowTime;REX::INFO("Scan summary: {} candidates, {} selected, nearest {:.0f}, {} tracked drops",found.size(),snapshot.size(),snapshot.empty()?-1.f:snapshot.front().candidate.distance,recentDrops.size());}
+    if(visual::debugLog&&nowTime-lastLog>10s){lastLog=nowTime;REX::INFO("Scan summary: {} candidates, {} selected, nearest {:.0f}, {} tracked forms",found.size(),snapshot.size(),snapshot.empty()?-1.f:snapshot.front().candidate.distance,tracked.size());}
 }
 settings::Values currentSettings;
 void loop(){
@@ -147,18 +140,44 @@ void loop(){
         tasks->AddTask([epoch=generation.load()]{
             struct Reset{~Reset(){queued=false;}} reset;
             if(!active.load()||generation.load()!=epoch)return;
-            using Clock=std::chrono::steady_clock;
-            static auto last=Clock::now(),lastScan=last-1s,lastConfig=last-2s;
+
+            static auto last=Clock::now(),lastDrop=last-1s,lastConfig=last-2s;
             auto now=Clock::now();float dt=std::clamp(std::chrono::duration<float>(now-last).count(),0.f,.1f);last=now;
             auto ui=RE::UI::GetSingleton();auto player=RE::PlayerCharacter::GetSingleton();
             if(!ui||!player||!player->GetParentCell()||ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))){
-                visual::clear();visual::weaponAnchors.clear();snapshot.clear();lastScan=now-1s;return;
+                visual::clear();visual::weaponAnchors.clear();resetTracking();return;
             }
-            if(ui->menuMode>0){visual::lateSession.store(false,std::memory_order_release);lastScan=now-1s;lastConfig=now-2s;return;}
-            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;lastScan=now-1s;}}
-            if(now-lastScan>=250ms){scan();lastScan=now;}
+            if(ui->menuMode>0){visual::lateSession.store(false,std::memory_order_release);nextSelection={};lastConfig=now-2s;return;}
+            if(now-lastConfig>=1s){lastConfig=now;auto values=settings::read();if(values!=currentSettings){REX::INFO("Applying changed settings without clearing active world references");currentSettings=std::move(values);visual::loadConfig(currentSettings);deathdrop::loadConfig(currentSettings);radius=visual::range;nextSelection={};nextWorld={};}}
+            if(now-lastDrop>=250ms){deathdrop::tick();lastDrop=now;}
             deathdrop::tickLaunches();
-            visual::tick(snapshot,dt);
+            auto currentCell=player->GetParentCell()->GetFormID();
+            if(currentCell!=cellID){
+                visual::lateSession.store(false);
+                visual::weaponAnchors.clear();
+                nextWorld={};cellID=currentCell;
+            }
+            static bool displaying=false;
+            if(!visual::enabled){
+                if(displaying){visual::clear();visual::weaponAnchors.clear();resetTracking();displaying=false;}
+                return;
+            }
+            displaying=true;
+            refresh(now);
+            static bool idle=false;
+            if(!idle||!snapshot.empty())visual::tick(snapshot,dt);
+            idle=snapshot.empty();
+            if(visual::debugLog){
+                static Clock::time_point window=now;
+                static double total=0,peak=0;
+                static unsigned tasksRun=0;
+                double ms=std::chrono::duration<double,std::milli>(Clock::now()-now).count();
+                peak=std::max(peak,ms);total+=ms;++tasksRun;
+                if(now-window>=10s){
+                    REX::INFO("Task time ms: avg {:.3f}, max {:.3f}, samples {}, tracked {}, selected {}",total/tasksRun,peak,tasksRun,tracked.size(),snapshot.size());
+                    total=peak=0;tasksRun=0;window=now;
+                }
+            }
         });
     }
 }
@@ -166,15 +185,16 @@ void message(F4SE::MessagingInterface::Message* m){
     switch(m->type){
     case F4SE::MessagingInterface::kGameDataReady:
         calibrate();
+        events.start();
         deathdrop::registerSink();
         visual::initLights();
         if(!started.exchange(true))std::thread(loop).detach();
         break;
     case F4SE::MessagingInterface::kPreLoadGame:
-        active=false;++generation;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();break;
+        active=false;++generation;visual::clear();visual::weaponAnchors.clear();deathdrop::clear();resetTracking();break;
     case F4SE::MessagingInterface::kPostLoadGame:
     case F4SE::MessagingInterface::kNewGame:
-        ++generation;visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;snapshot.clear();reported.clear();recentDrops.clear();dropExpiry.clear();deathdrop::begin(currentSettings);active=true;break;
+        ++generation;visual::clear();visual::sweepSavedArts();visual::weaponAnchors.clear();currentSettings=settings::read();visual::loadConfig(currentSettings);radius=visual::range;resetTracking();deathdrop::begin(currentSettings);active=true;break;
     default:break;
     }
 }

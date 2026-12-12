@@ -213,6 +213,20 @@
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
+        },
+        {
+          "id": "iLOD:Main",
+          "text": "Beam level of detail",
+          "help": "Balanced keeps full effects nearby and reduces distant layers. Performance reduces layers sooner and caps light distance at 600 units.",
+          "type": "stepper",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "options": [
+              "Full detail",
+              "Balanced",
+              "Performance"
+            ]
+          }
         }
       ]
     },

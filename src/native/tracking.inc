@@ -1,0 +1,88 @@
+// Callbacks only copy IDs. Resolve forms and touch 3D on the F4SE task thread.
+using Clock=std::chrono::steady_clock;
+struct Change { RE::TESFormID id; bool remove,drop; };
+struct Events final: RE::BSTEventSink<RE::TESObjectLoadedEvent>,RE::BSTEventSink<RE::TESContainerChangedEvent> {
+    std::mutex mutex;
+    std::vector<Change> pending;
+    bool overflow=false,registered=false;
+    void queue(Change change){
+        if(!active.load()||!change.id)return;
+        std::lock_guard lock(mutex);
+        if(pending.size()<2048)pending.push_back(change);
+        else overflow=true;
+    }
+    RE::BSEventNotifyControl ProcessEvent(const RE::TESObjectLoadedEvent& e,RE::BSTEventSource<RE::TESObjectLoadedEvent>*) override {
+        queue({e.formID,!e.loaded,false});
+        return RE::BSEventNotifyControl::kContinue;
+    }
+    RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent& e,RE::BSTEventSource<RE::TESContainerChangedEvent>*) override {
+        queue({e.referenceFormID,e.newContainerFormID!=0,e.oldContainerFormID!=0&&!e.newContainerFormID});
+        return RE::BSEventNotifyControl::kContinue;
+    }
+    void start(){
+        if(registered)return;
+        if(auto source=RE::TESObjectLoadedEvent::GetEventSource())source->RegisterSink(this);
+        if(auto source=RE::TESContainerChangedEvent::GetEventSource())source->RegisterSink(this);
+        registered=true;
+    }
+} events;
+std::unordered_map<RE::TESFormID,RE::ObjectRefHandle> tracked;
+std::unordered_map<Key,Clock::time_point> fresh;
+Clock::time_point nextWorld{},nextSelection{};
+RE::TESFormID cellID=0;
+void resetTracking(){
+    tracked.clear();fresh.clear();snapshot.clear();reported.clear();
+    nextWorld={};nextSelection={};cellID=0;
+    std::lock_guard lock(events.mutex);
+    events.pending.clear();events.overflow=false;
+}
+bool supported(RE::TESBoundObject* obj){
+    return obj&&obj->As<RE::TESObjectWEAP>();
+}
+bool track(RE::TESObjectREFR* ref,bool dropped){
+    if(!ref||!supported(ref->GetObjectReference())||ref->IsDeleted()||ref->IsDisabled())return false;
+    auto h=ref->GetHandle();
+    if(!h||(!tracked.contains(ref->GetFormID())&&tracked.size()>=4096))return false;
+    tracked[ref->GetFormID()]=h;
+    if(dropped)fresh.try_emplace(h.get_handle(),Clock::now());
+    return true;
+}
+void refresh(Clock::time_point now){
+    static std::vector<Change> batch;
+    batch.clear();
+    {
+        std::lock_guard lock(events.mutex);
+        batch.swap(events.pending);
+        if(events.overflow){nextWorld={};events.overflow=false;}
+    }
+    for(auto& event:batch){
+        if(event.remove){
+            auto it=tracked.find(event.id);
+            if(it!=tracked.end()){
+                auto key=it->second.get_handle();
+                visual::weaponAnchors.erase(key);fresh.erase(key);
+                tracked.erase(it);nextSelection={};
+            }
+        }else if(track(RE::TESForm::GetFormByID<RE::TESObjectREFR>(event.id),event.drop))nextSelection={};
+    }
+    for(auto h:deathdrop::droppedHandles)if(auto r=h.get())if(track(r.get(),true))nextSelection={};
+    deathdrop::droppedHandles.clear();
+    if(now>=nextWorld){
+        if(auto tes=RE::TES::GetSingleton()){
+            tracked.clear();
+            tes->ForEachReference([](RE::TESObjectREFR* ref){
+                track(ref,false);
+                return RE::BSContainer::ForEachResult::kContinue;
+            });
+            nextWorld=now+5s;nextSelection={};
+        }
+    }
+    if(now<nextSelection)return;
+    std::erase_if(fresh,[&](auto& e){return now-e.second>2s;});
+    std::erase_if(tracked,[](auto& e){
+        auto h=e.second;auto ref=h.get();
+        return !ref||ref->GetFormID()!=e.first||ref->IsDeleted()||ref->IsDisabled();
+    });
+    scan();
+    nextSelection=now+250ms;
+}
