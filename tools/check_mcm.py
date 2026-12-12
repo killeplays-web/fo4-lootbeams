@@ -26,7 +26,7 @@ for ctl in cfg["content"]+[c for page in cfg["pages"] for c in page["content"]]:
         assert 0<=val<len(opt["options"])
     elif ctl["type"]=="switcher":assert val in (0,1)
     else:raise AssertionError(ctl)
-assert len(seen)==19
+assert len(seen)==21
 assert defaults.getint("Main","iHeightPercent")==75
 assert defaults.getint("Main","iWidthPercent")==90
 assert defaults.getint("Main","iColorPalette")==0

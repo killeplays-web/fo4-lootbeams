@@ -4,6 +4,12 @@ using namespace lootbeams::lod;
 void check(bool ok){if(!ok)std::abort();}
 int main(){
     using enum Level;
+    check(pulse(0)==1&&pulse(.5f)==0&&pulse(5)==0);
+    check(brightness(0,0,false,false)==1&&brightness(0,0,false,true)>1);
+    check(approach(1,0,.01f)>.9f&&approach(0,1,.01f)<.1f);
+    check(approach(.1f,0,.1f)==0);
+    std::array<lootbeams::Candidate,2> lights{{{1,lootbeams::Tier::rare,100,false,false},{2,lootbeams::Tier::rare,150,false,true}}};
+    check(lootbeams::select(lights,1,850,true).front()==2);
     check(choose(1799,1800,0,far,true)==full);
     check(choose(650,1800,1,full,true)==full);
     check(choose(650,1800,1,medium,true)==medium);

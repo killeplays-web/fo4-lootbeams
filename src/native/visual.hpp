@@ -22,7 +22,7 @@ using Clock=std::chrono::steady_clock;
 inline int lodPreset=1;
 inline unsigned styleRevision=0;
 inline unsigned maxBeams=32,maxLights=4,minTier=0;
-inline bool enabled=true, particles=false;
+inline bool enabled=true, particles=false,animateGlow=true,dropPulse=true;
 inline bool debugLog=true;
 inline bool worldRootBackend=false;
 inline bool placedBackend=true;
@@ -85,6 +85,7 @@ inline unsigned modelIndex(unsigned tier){return palette&&tier<5?6+(palette-1)*5
 inline void loadConfig(const settings::Values& values){
  std::lock_guard lock(placedMutex);
  auto n=[&](const char* key,int fallback,int lo,int hi){return settings::number(values,std::string("main:")+key,fallback,lo,hi);};
+ animateGlow=n("bAnimateGlow",1,0,1);dropPulse=n("bDropPulse",1,0,1);
  ++styleRevision;lodPreset=n("iLOD",1,0,2);
  enabled=n("bEnabled",1,0,1);particles=n("bParticles",0,0,1);
  debugLog=n("bDebugLog",1,0,1);worldRootBackend=n("bWorldRootBackend",0,0,1);
@@ -195,7 +196,7 @@ struct Light {
     RE::NiPoint3 pos{};
     Clock::time_point available{};
     unsigned appliedColor=0,appliedRadius=0;
-    float appliedFade=0;
+    float appliedFade=0,brightness=0;
 };
 inline std::array<Light,64> lights;
 inline void off(Light& l){
@@ -203,7 +204,7 @@ inline void off(Light& l){
         if(l.ref&&!l.ref->IsDisabled())l.ref->Disable();
         l.available=Clock::now()+std::chrono::milliseconds(750);
     }
-    l.key=0;l.cell=nullptr;
+    l.key=0;l.cell=nullptr;l.brightness=0;
 }
 
 // Native engine-managed render objects. The original light IDs are unchanged.
@@ -221,7 +222,8 @@ struct Placed {
     unsigned revision=0;
     std::uintptr_t styledRoot=0;
     lod::Level level=lod::Level::full;
-    Clock::time_point nextReview{};
+    Clock::time_point nextReview{},nextGlow{};
+    float glowScale=1.f;
     RE::NiPointer<RE::NiAVObject> lateWeapon,lateMesh,lateBeam;
     RE::NiPoint3 lateLocal{};
     float lateScale=1.f;
@@ -254,7 +256,7 @@ inline void initPlaced(){
     }
     REX::INFO("Native beam pool: {} / 168 references (requires updated ESP)",count);
 }
-inline void styleBeam(RE::NiAVObject* root,unsigned tier,float phase,lod::Level level,bool dirty){
+inline void styleBeam(RE::NiAVObject* root,unsigned tier,float phase,lod::Level level,bool dirty,bool materialDirty,float glowScale){
     auto node=root->IsNode();
     if(!node||solidProbe)return;
     unsigned index=0;
@@ -263,13 +265,14 @@ inline void styleBeam(RE::NiAVObject* root,unsigned tier,float phase,lod::Level 
         unsigned i=index++;
         bool show=lod::visible(level,i,particles,corePct>0,glowPct>0,haloPct>0);
         if(dirty)child->SetAppCulled(!show);
-        if(i<3&&dirty){
+        if(i<3&&(dirty||i>0)){
             float z=heightPct/75.f;
             float xy=i==2?std::max(.01f,haloPct/100.f/z):widthPct/90.f/z;
+            if(i>0)xy*=glowScale;
             child->local.rotate.entry[0]={xy,0,0,0};
             child->local.rotate.entry[1]={0,xy,0,0};
             child->local.rotate.entry[2]={0,0,1,0};
-            if(auto geom=child->IsGeometry()){
+            if(materialDirty)if(auto geom=child->IsGeometry()){
                 if(xy>1.001f)geom->modelBound.fRadius=std::max(geom->modelBound.fRadius,i==2?40.f:120.f);
                 for(auto& prop:geom->properties){
                     auto shader=netimmerse_cast<RE::BSShaderProperty*>(prop.get());
@@ -287,7 +290,7 @@ inline void styleBeam(RE::NiAVObject* root,unsigned tier,float phase,lod::Level 
 }
 #include "legacy_cleanup.inc"
 
-inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 p,RE::NiPoint3 eye,Vec3 cameraRight,float phase,float fade){
+inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 p,RE::NiPoint3 eye,Vec3 cameraRight,float phase,float fade,float age){
     auto cell=item.GetParentCell();if(!b.ref||!cell)return false;
     // Begin inside the selected visual shape, with no fixed upward offset.
     auto now=Clock::now();
@@ -329,7 +332,14 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
         bool freshRoot=b.styledRoot!=identity;
         auto level=lod::choose(std::hypot(p.x-eye.x,p.y-eye.y,p.z-eye.z),range,lodPreset,b.level,!freshRoot);
         bool dirty=freshRoot||b.revision!=styleRevision||level!=b.level;
-        bool animated=particles&&level==lod::Level::full;
+        bool nearEffect=level==lod::Level::full&&!solidProbe;
+        bool glow=nearEffect&&(animateGlow||(dropPulse&&age<.55f))&&(glowPct>0||haloPct>0);
+        bool animateNow=(glow&&now>=b.nextGlow)||(!glow&&b.glowScale!=1.f);
+        bool animated=(particles&&nearEffect)||animateNow;
+        if(animateNow||dirty){
+            b.glowScale=glow?lod::brightness(phase,age,animateGlow,dropPulse):1.f;
+            b.nextGlow=now+std::chrono::milliseconds(100);
+        }
         if(root->parent && std::isfinite(root->parent->world.scale) && std::abs(root->parent->world.scale)>.001f){
             RE::NiTransform want{};
             // Fixed world-up star. Do not rotate the main beam with the camera:
@@ -357,7 +367,7 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             auto local=uprightLocal(root->parent->world,want.translate,want.scale);
             if(!local){if(now>=b.nextDiagnostic){b.nextDiagnostic=now+std::chrono::seconds(3);REX::WARN("Invalid beam parent transform {:08X}",item.GetFormID());}return true;}
             root->local=*local;
-            if(dirty||animated)styleBeam(root,tier,phase,level,dirty);
+            if(dirty||animated)styleBeam(root,tier,phase,level,dirty,freshRoot||b.revision!=styleRevision,b.glowScale);
             b.revision=styleRevision;b.styledRoot=identity;b.level=level;
             b.nextReview=now+std::chrono::milliseconds(lod::interval(level));
             RE::NiUpdateData update{};update.camera=RE::Main::WorldRootCamera();
@@ -374,7 +384,9 @@ inline bool updatePlaced(Placed& b,Key key,unsigned tier,RE::TESObjectREFR& item
             b.seen3D=true;
             if(debugLog&&placedLogs++<60)REX::INFO("Native beam {:08X}: engine 3D loaded, parent {}, radius {:.1f}, world ({:.1f},{:.1f},{:.1f})",b.ref->GetFormID(),root->parent!=nullptr,root->worldBound.fRadius,root->world.translate.x,root->world.translate.y,root->world.translate.z);
         }
-    }else if((b.styledRoot=0,now-b.assigned)>std::chrono::seconds(3)){
+    }else{
+        b.styledRoot=0;
+        if(now-b.assigned<=std::chrono::seconds(3))return true;
         // Unattached distant objects are normal; recover only nearby objects
         // with a loaded weapon in the scene, at most twice per 30s per key.
         auto deltaEye=p-eye;
@@ -432,10 +444,17 @@ inline unsigned color(Color c){
     return b(c.r)|(b(c.g)<<8)|(b(c.b)<<16);
 }
 inline float distance(RE::NiPoint3 a,RE::NiPoint3 b){return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);}
-inline void setLight(Light& l,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 pos,float fade,unsigned& activationBudget,unsigned& refreshBudget){
+inline bool dim(Light& l,float target,float dt){
+    if(!l.ref||!l.ref->extraList)return false;
+    auto e=l.ref->extraList->GetByType<RE::ExtraLight>();if(!e)return false;
+    l.brightness=lod::approach(l.brightness,target,dt);
+    if(std::abs(e->lightdata.wantDimmer-l.brightness)>.001f)e->lightdata.wantDimmer=l.brightness;
+    return l.brightness>.001f;
+}
+inline void setLight(Light& l,Key key,unsigned tier,RE::TESObjectREFR& item,RE::NiPoint3 pos,float fade,float dt,unsigned& activationBudget,unsigned& refreshBudget){
     if(!l.ref||!l.base||tier>=styles.size())return;
     auto cell=item.GetParentCell();if(!cell)return;
-    pos.z+=12;
+    pos.z+=7;
     // Exact AE address-library ID previously used in sibling Loot Shine.
     // No renderer memory writes or hard-coded NiLight field offsets.
     using Move=void(*)(RE::TESObjectREFR*,std::uint32_t*,RE::TESObjectCELL*,RE::TESWorldSpace*,RE::NiPoint3*,RE::NiPoint3*);
@@ -463,7 +482,7 @@ inline void setLight(Light& l,Key key,unsigned tier,RE::TESObjectREFR& item,RE::
         if(debugLog&&lightLogs++<40)REX::INFO("Light slot {:08X} -> handle {:08X} tier {} at ({:.1f},{:.1f},{:.1f})",l.ref->GetFormID(),key,tier,pos.x,pos.y,pos.z);
     }
     if(distance(l.pos,pos)>4.f){l.ref->SetLocationOnReference(pos);l.ref->Update3DPosition(false);l.pos=pos;}
-    if(l.ref->extraList)if(auto e=l.ref->extraList->GetByType<RE::ExtraLight>())e->lightdata.wantDimmer=std::max(.65f,unit(fade));
+    dim(l,fade,dt);
 }
 inline RE::NiPoint3 center(RE::NiAVObject& root,RE::TESObjectREFR& item){
     auto p=root.worldBound.center;float r=root.worldBound.fRadius;
@@ -576,7 +595,7 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
             auto& group=placed[solidProbe?5:modelIndex(tier)];
             auto slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.key==s.candidate.key;});
             if(slot==group.end())slot=std::find_if(group.begin(),group.end(),[&](auto& b){return b.ref&&!b.key&&now>=b.available&&b.ref->IsDisabled();});
-            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade)){
+            if(slot!=group.end()&&updatePlaced(*slot,s.candidate.key,tier,*ref,p,eye,cr,phase+float(s.candidate.key%101)*.1f,fade,std::chrono::duration<float>(now-s.dropped).count())){
                 bindLate(*slot,*root,*ref,p,fade);keep.insert(s.candidate.key);keepPlaced.insert(s.candidate.key);
             }
         }else if(!placedBackend&&keep.size()<maxBeams){
@@ -588,21 +607,31 @@ void tick(const std::vector<Snapshot>& snaps,float dt){
         if(!maxLights||lightPct<=0.f||d>=lod::lightRange(range,lodPreset))continue;
         bool lit=std::any_of(lights.begin(),lights.end(),[&](auto& l){return l.key==s.candidate.key;});
         candidates.push_back({s.candidate.key,s.rating.tier,d,lit,camera->PointInFrustum(p,48.f)});
-        live.push_back({s.candidate.key,tier,ref,bp,fade});
+        auto limit=lod::lightRange(range,lodPreset);
+        float strength=distanceFade(d,limit*.60f,limit);
+        if(dropPulse)strength*=1.f+.20f*lod::pulse(std::chrono::duration<float>(now-s.dropped).count());
+        live.push_back({s.candidate.key,tier,ref,bp,strength});
     }
     for(auto it=beams.begin();it!=beams.end();){
         if(!keep.contains(it->first)){detach(it->second);it=beams.erase(it);}else ++it;
     }
     for(auto& group:placed)for(auto& b:group)if(b.key&&!keepPlaced.contains(b.key))offPlaced(b);
     auto keys=select(candidates,lightPct>0.f?maxLights:0,lod::lightRange(range,lodPreset),true);
-    for(auto& l:lights)if(l.key&&std::find(keys.begin(),keys.end(),l.key)==keys.end())off(l);
-    unsigned activationBudget=4,refreshBudget=2;
+    unsigned occupied=0;
+    for(auto& l:lights)if(l.key){
+        if(std::find(keys.begin(),keys.end(),l.key)==keys.end()){
+            bool retained=std::any_of(live.begin(),live.end(),[&](auto& v){return v.key==l.key;});
+            if(!retained||!dim(l,0.f,dt)){off(l);continue;}
+        }
+        ++occupied;
+    }
+    unsigned activationBudget=std::min(4u,maxLights-std::min(maxLights,occupied)),refreshBudget=2;
     for(auto key:keys){
         auto item=std::find_if(live.begin(),live.end(),[&](auto& v){return v.key==key;});
         if(item==live.end())continue;
         auto slot=std::find_if(lights.begin(),lights.end(),[&](auto& l){return l.key==key;});
         if(slot==lights.end())slot=std::find_if(lights.begin(),lights.end(),[&](auto& l){return !l.key&&l.ref&&now>=l.available&&l.ref->IsDisabled();});
-        if(slot!=lights.end())setLight(*slot,key,item->tier,*item->ref,item->p,item->fade,activationBudget,refreshBudget);
+        if(slot!=lights.end())setLight(*slot,key,item->tier,*item->ref,item->p,item->fade,dt,activationBudget,refreshBudget);
     }
     lateSession.store(lateHookInstalled&&latePlacedSync&&follow3D&&placedBackend&&!keepPlaced.empty(),std::memory_order_release);
     static Clock::time_point nextReport{};

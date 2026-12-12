@@ -122,6 +122,24 @@
           "Legendary"
         ]
       }
+    },
+    {
+      "id": "bAnimateGlow:Main",
+      "text": "Subtle glow",
+      "help": "Gently animate the glow and ground halo at full detail. The beam core stays fixed.",
+      "type": "switcher",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
+      "id": "bDropPulse:Main",
+      "text": "Drop pulse",
+      "help": "Briefly brighten new drops. Existing loot stays steady when loading a save.",
+      "type": "switcher",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
     }
   ],
   "pages": [

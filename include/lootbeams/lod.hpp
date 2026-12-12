@@ -24,4 +24,14 @@ inline unsigned interval(Level level){
 inline float lightRange(float range,int preset){
     return std::min(range,preset==2?600.f:850.f);
 }
+inline float pulse(float age){
+    return distanceFade(age,0.f,.50f);
+}
+inline float brightness(float phase,float age,bool animate,bool flash){
+    return 1.f+(animate?.035f*std::sin(phase*2.4f):0.f)+(flash?.20f*pulse(age):0.f);
+}
+inline float approach(float current,float target,float dt){
+    auto delta=6.f*std::clamp(dt,0.f,.1f);
+    return current+std::clamp(target-current,-delta,delta);
+}
 }

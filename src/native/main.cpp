@@ -18,7 +18,7 @@ Calibration calibration;
 std::unordered_set<Key> reported;
 float radius=1800.f;
 constexpr auto runtime=REL::Version{1,11,240,0};
-struct Snapshot { RE::ObjectRefHandle handle; Candidate candidate; Rating rating; RE::TESFormID form; float age; };
+struct Snapshot { RE::ObjectRefHandle handle; Candidate candidate; Rating rating; RE::TESFormID form; std::chrono::steady_clock::time_point dropped; };
 std::vector<Snapshot> snapshot; // main-thread only, no owning scene pointers
 using Data=RE::TESObjectWEAP::InstanceData;
 Category category(RE::TESObjectWEAP& w,const Data& d){
@@ -106,8 +106,8 @@ void scan(){
         auto r=rate(m);
         Key id=h.get_handle();if(!id)return Result::kContinue;
         auto it=fresh.find(id);
-        float age=it==fresh.end()?10.f:std::chrono::duration<float>(Clock::now()-it->second).count();
-        found.push_back({h,{id,r.tier,dist,false},r,ref->GetFormID(),age});
+        auto dropped=it==fresh.end()?Clock::now()-10s:it->second;
+        found.push_back({h,{id,r.tier,dist,false},r,ref->GetFormID(),dropped});
         return Result::kContinue;
     };
     for(auto& [id,handle]:tracked)if(auto ref=handle.get())inspect(ref.get());
