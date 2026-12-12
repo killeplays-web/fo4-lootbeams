@@ -2,6 +2,7 @@
 #include <RE/Fallout.h>
 #include "lootbeams/settings.hpp"
 #include "weapon_filter.hpp"
+#include "native_launch.hpp"
 #include <F4SE/F4SE.h>
 #include <atomic>
 #include <chrono>
@@ -30,25 +31,16 @@ inline void tickLaunches(){
     if(!session||!enabled||launches.empty())return;
     auto now=Clock::now();unsigned budget=4;
     for(auto it=launches.begin();it!=launches.end();){
-        if(now>=it->expires){it=launches.erase(it);continue;}
+        if(now>=it->expires){REX::WARN("Death drop impulse {:08X}: timed out waiting for safe physics body",it->handle.get_handle());it=launches.erase(it);continue;}
         if(now<it->due||!budget){++it;continue;}
         auto ref=it->handle.get();
         if(!ref||ref->IsDeleted()||ref->IsDisabled()||!ref->GetParentCell()){it=launches.erase(it);continue;}
-        auto root=ref->Get3D();
-        if(!root){++it;continue;}
-        auto collision=RE::bhkUtilFunctions::FindFirstCollisionObject(root);
-        if(!collision||!collision->GetBody()){++it;continue;}
-        auto vm=RE::BSScript::Internal::VirtualMachine::GetSingleton();
-        if(!vm){++it;continue;}
-        RE::BSScript::IVirtualMachine* api=vm;
-        auto& policy=api->GetObjectHandlePolicy();
-        auto handle=policy.GetHandleForObject(static_cast<std::uint32_t>(RE::TESObjectREFR::FORM_ID),ref.get());
-        if(handle==policy.EmptyHandle()){++it;continue;}
-        // Engine-native ObjectReference.ApplyHavokImpulse; no raw physics writes.
-        // One attempt only, predominantly upward with a small outward component.
-        bool accepted=api->DispatchMethodCall(handle,RE::BSFixedString("ObjectReference"),RE::BSFixedString("ApplyHavokImpulse"),RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{},it->x,it->y,0.94f,static_cast<float>(impulseStrength));
-        REX::INFO("Death drop impulse {:08X}: {}",it->handle.get_handle(),accepted?"queued":"rejected");
-        --budget;it=launches.erase(it);
+        --budget;
+        auto result=nativeLaunch(*ref,it->x,it->y,impulseStrength);
+        if(result==LaunchResult::retry){it->due=now+50ms;++it;continue;}
+        REX::INFO("Death drop impulse {:08X}: {} ({})",it->handle.get_handle(),
+            result==LaunchResult::applied?"applied":result==LaunchResult::unconfirmed?"unconfirmed":"skipped",launchReason);
+        it=launches.erase(it);
     }
 }
 inline std::unordered_map<std::uint32_t,Clock::time_point> processed;

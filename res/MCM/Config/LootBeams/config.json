@@ -222,7 +222,7 @@
         {
           "id": "iDropImpulse:DeathDrops",
           "text": "Death drop launch force",
-          "help": "Small upward and outward physics impulse on original dropped weapons. 0 disables impulse. Higher values can scatter loot too far.",
+          "help": "Native Havok upward/outward impulse. 0 disables. 8 targets about 1 m/s upward; maximum 20 is bounded to 2.5 m/s velocity change. Complex or unsafe bodies are skipped.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
