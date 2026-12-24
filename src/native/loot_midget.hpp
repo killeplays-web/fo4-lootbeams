@@ -9,9 +9,11 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <limits>
 #include <optional>
 #include <random>
 #include <string>
@@ -21,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-namespace lootbeams::lootmidget {
+namespace lootmidget {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 inline constexpr std::string_view namePrefix = "Legendary Loot Midget";
@@ -124,18 +126,24 @@ inline bool hostileCandidate(RE::Actor& actor, RE::Actor* player, std::string* l
     if (label) *label = *type;
     return true;
 }
+inline void enforcePhysical(RE::Actor& actor) {
+    actor.SetScale(0.20f);
+    if (auto speed = RE::TESForm::GetFormByEditorID<RE::ActorValueInfo>(RE::BSFixedString("SpeedMult"))) {
+        // Keep an existing saved midget at 2x without stacking another +100
+        // temporary modifier whenever the actor is streamed back in.
+        const float current = actor.GetModifier(RE::ACTOR_VALUE_MODIFIER::kTemporary, *speed);
+        if (current < 100.f) {
+            actor.ModActorValue(RE::ACTOR_VALUE_MODIFIER::kTemporary, *speed, 100.f - current);
+        }
+    }
+}
 inline void apply(RE::Actor& actor, const std::string& label) {
     if (!actor.extraList) {
         actor.extraList.reset(new RE::ExtraDataList());
     }
     const auto display = std::string(namePrefix) + " - " + label;
     actor.extraList->SetOverrideName(display.c_str());
-    actor.SetScale(0.20f);
-    if (auto speed = RE::TESForm::GetFormByEditorID<RE::ActorValueInfo>(RE::BSFixedString("SpeedMult"))) {
-        // SpeedMult is normally 100. A temporary +100 produces a 2x actor speed
-        // without mutating the shared NPC base form.
-        actor.ModActorValue(RE::ACTOR_VALUE_MODIFIER::kTemporary, *speed, 100.f);
-    }
+    enforcePhysical(actor);
     REX::INFO("Loot Midget created: {:08X} ({})", actor.GetFormID(), label);
 }
 inline void buildCatalog() {
@@ -423,7 +431,7 @@ inline void tick() {
             auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
             auto actor = ref ? ref->As<RE::Actor>() : nullptr;
             if (!actor) continue;
-            if (namedMidget(*actor)) continue;
+            if (namedMidget(*actor)) { enforcePhysical(*actor); continue; }
             if (attempted.contains(id) || candidates.contains(id)) continue;
             std::string label;
             if (!hostileCandidate(*actor, player, &label)) continue;
@@ -559,4 +567,4 @@ inline void registerSink() {
         registered = true;
     }
 }
-}  // namespace lootbeams::lootmidget
+}  // namespace lootmidget
