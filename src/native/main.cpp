@@ -229,6 +229,7 @@ void loop() {
                 resetTracking();
                 return;
             }
+            lootmidget::tickVoicePitch();
             if (ui->menuMode > 0) {
                 visual::lateSession.store(false, std::memory_order_release);
                 nextSelection = {};

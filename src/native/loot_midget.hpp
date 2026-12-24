@@ -1,5 +1,7 @@
 #pragma once
 #include <RE/Fallout.h>
+#include <RE/A/AIProcess.h>
+#include <RE/H/HighProcessData.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/settings.hpp"
 #include "lootbeams/loot_midget.hpp"
@@ -56,6 +58,9 @@ inline std::unordered_map<std::uint32_t, PendingDeath> pendingDeaths;
 inline std::unordered_set<RE::TESFormID> attempted;
 inline std::unordered_set<std::uint32_t> processedDeaths;
 inline std::vector<Launch> launches;
+inline std::unordered_map<RE::TESFormID, RE::ObjectRefHandle> midgetHandles;
+inline std::unordered_map<RE::TESFormID, std::uint32_t> pitchedVoiceSoundIDs;
+inline constexpr float voiceFrequencyRatio = 1.20f;
 inline std::vector<RE::TESObjectWEAP*> rangedWeapons;
 inline std::vector<RE::TESObjectWEAP*> epicWeapons;
 inline std::vector<RE::TESObjectWEAP*> rareWeapons;
@@ -143,6 +148,8 @@ inline void apply(RE::Actor& actor, const std::string& label, RE::PlayerCharacte
     }
     const auto display = std::string(namePrefix) + " - " + label;
     actor.extraList->SetOverrideName(display.c_str());
+    midgetHandles.insert_or_assign(actor.GetFormID(), actor.GetHandle());
+    pitchedVoiceSoundIDs.erase(actor.GetFormID());
     enforcePhysical(actor);
 
     const auto difficulty = static_cast<int>(player.GetDifficultyLevel());
@@ -438,6 +445,8 @@ inline void clear() {
     attempted.clear();
     processedDeaths.clear();
     launches.clear();
+    midgetHandles.clear();
+    pitchedVoiceSoundIDs.clear();
 }
 inline void begin(const settings::Values& values) {
     clear();
@@ -462,7 +471,12 @@ inline void tick() {
             auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
             auto actor = ref ? ref->As<RE::Actor>() : nullptr;
             if (!actor) continue;
-            if (namedMidget(*actor)) { enforcePhysical(*actor); continue; }
+            if (namedMidget(*actor)) {
+                midgetHandles.insert_or_assign(id, actor->GetHandle());
+                pitchedVoiceSoundIDs.erase(id);
+                enforcePhysical(*actor);
+                continue;
+            }
             if (attempted.contains(id) || candidates.contains(id)) continue;
             std::string label;
             if (!hostileCandidate(*actor, player, &label)) continue;
@@ -534,6 +548,49 @@ inline void tick() {
         it = pendingDeaths.erase(it);
         if (!processedDeaths.insert(key).second) continue;
         dropMidgetPack(*actor);
+    }
+}
+inline void tickVoicePitch() {
+    if (!session || !enabled || midgetHandles.empty()) return;
+
+    for (auto it = midgetHandles.begin(); it != midgetHandles.end();) {
+        const auto formID = it->first;
+        auto ref = it->second.get();
+        auto actor = ref ? ref->As<RE::Actor>() : nullptr;
+        if (!actor || actor->IsDeleted() || actor->IsDisabled() || !namedMidget(*actor)) {
+            pitchedVoiceSoundIDs.erase(formID);
+            it = midgetHandles.erase(it);
+            continue;
+        }
+
+        auto process = actor->currentProcess;
+        auto high = process ? process->high : nullptr;
+        if (!high) {
+            pitchedVoiceSoundIDs.erase(formID);
+            ++it;
+            continue;
+        }
+
+        // Fallout 4's ACTOR_SOUND_HANDLE_VOICE enum value is 0.
+        // HighProcessData::soundHandle[0] is this actor's own voice handle;
+        // do not touch the shared AudioCategoryVOCPlayer category.
+        auto& voice = high->soundHandle[0];
+        if (!voice.IsValid() || !voice.IsPlaying()) {
+            pitchedVoiceSoundIDs.erase(formID);
+            ++it;
+            continue;
+        }
+
+        const auto soundID = voice.soundID;
+        const auto previous = pitchedVoiceSoundIDs.find(formID);
+        if (previous == pitchedVoiceSoundIDs.end() || previous->second != soundID) {
+            if (voice.SetFrequency(voiceFrequencyRatio)) {
+                pitchedVoiceSoundIDs.insert_or_assign(formID, soundID);
+                REX::INFO("Loot Midget voice pitch applied: actor {:08X}, sound {:08X}, ratio {:.2f}",
+                          formID, soundID, voiceFrequencyRatio);
+            }
+        }
+        ++it;
     }
 }
 inline void tickLaunches() {
