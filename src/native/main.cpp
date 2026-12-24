@@ -113,6 +113,7 @@ void calibrate() {
     REX::INFO("Calibrated {} weapon base forms", count);
 }
 #include "loot_options.inc"
+#include "loot_midget.hpp"
 void scan(std::chrono::steady_clock::time_point now);
 #include "tracking.inc"
 
@@ -189,6 +190,7 @@ void applySettings(settings::Values values) {
     currentSettings = std::move(values);
     visual::loadConfig(currentSettings);
     options.load(currentSettings);
+    lootmidget::loadConfig(currentSettings);
     visual::shineCompat = options.shine;
 
     nextSelection = {};
@@ -242,9 +244,11 @@ void loop() {
             }
             if (now - lastDrop >= 250ms) {
                 deathdrop::tick();
+                lootmidget::tick();
                 lastDrop = now;
             }
             deathdrop::tickLaunches();
+            lootmidget::tickLaunches();
             auto currentCell = player->GetParentCell()->GetFormID();
             if (currentCell != cellID) {
                 visual::lateSession.store(false);
@@ -294,6 +298,7 @@ void message(F4SE::MessagingInterface::Message* m) {
         calibrate();
         events.start();
         deathdrop::registerSink();
+        lootmidget::registerSink();
         visual::initLights();
         if (!started.exchange(true)) {
             std::thread(loop).detach();
@@ -305,6 +310,7 @@ void message(F4SE::MessagingInterface::Message* m) {
         visual::clear();
         visual::weaponAnchors.clear();
         deathdrop::clear();
+        lootmidget::clear();
         resetTracking();
         break;
     case F4SE::MessagingInterface::kPostLoadGame:
@@ -317,6 +323,7 @@ void message(F4SE::MessagingInterface::Message* m) {
         applySettings(settings::read());
         resetTracking();
         deathdrop::begin(currentSettings);
+        lootmidget::begin(currentSettings);
         active = true;
         break;
     default:

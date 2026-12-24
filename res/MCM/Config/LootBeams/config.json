@@ -273,6 +273,31 @@
           }
         },
         {
+          "type": "section",
+          "text": "Loot Midgets (experimental)"
+        },
+        {
+          "id": "bLootMidgets:LootMidget",
+          "text": "Enable Loot Midgets",
+          "help": "Allow hostile Raider, Gunner, Brotherhood, Synth, Super Mutant, Ghoul and supported DLC humanoid groups to produce a Legendary Loot Midget. Disabled by default.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iLootMidgetChance:LootMidget",
+          "text": "Spawn chance (%)",
+          "help": "Chance per eligible enemy in a nearby hostile group. Set to 0 to disable spawning without removing existing midgets.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
           "id": "bArmor:Main",
           "text": "Armor",
           "help": "Show loose armor, including legendary armor. Enemy inventories stay unchanged.",
