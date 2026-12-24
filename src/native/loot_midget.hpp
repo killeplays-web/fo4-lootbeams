@@ -272,6 +272,7 @@ inline bool dropStack(RE::Actor& actor, RE::TESBoundObject* base, std::uint32_t 
     if (!base || !actor.inventoryList || !count || count > 30000) return false;
     if (!extra) extra = new RE::ExtraDataList();
     extra->SetCount(static_cast<std::int16_t>(count));
+    const auto expectedMods = deathdrop::attachments(extra);
     const auto beforeAdd = actor.GetInventoryObjectCount(base);
     actor.inventoryList->AddItem2(base, count, extra);
     const auto afterAdd = actor.GetInventoryObjectCount(base);
@@ -321,6 +322,11 @@ inline bool dropStack(RE::Actor& actor, RE::TESBoundObject* base, std::uint32_t 
     auto world = result.get();
     if (!world || world->GetObjectReference() != base) {
         REX::WARN("Loot Midget dropped reference check failed for {:08X}", base->GetFormID());
+        return false;
+    }
+    if (deathdrop::attachments(world->extraList.get()) != expectedMods) {
+        REX::WARN("Loot Midget OMOD preservation unconfirmed for {:08X}; refusing to mark it verified",
+                  base->GetFormID());
         return false;
     }
     if (launches.size() < 64) {
