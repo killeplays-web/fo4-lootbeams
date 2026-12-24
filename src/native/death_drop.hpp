@@ -120,10 +120,11 @@ struct StackChoice {
     std::uint32_t index;
     std::uint32_t count;
     std::vector<std::uint32_t> mods;
+    RE::TBO_InstanceData* instanceData;
+    bool equipped;
 };
 inline unsigned excludedDropLogs = 0;
-inline std::optional<StackChoice> choose(RE::Actor& actor,
-                                         const std::unordered_set<RE::TESBoundObject*>& skipped) {
+inline std::optional<StackChoice> choose(RE::Actor& actor) {
     auto list = actor.inventoryList;
     if (!list) {
         return {};
@@ -132,7 +133,7 @@ inline std::optional<StackChoice> choose(RE::Actor& actor,
     for (auto& item : list->data) {
         auto base = item.object;
         auto weapon = base ? base->As<RE::TESObjectWEAP>() : nullptr;
-        if (!weapon || skipped.contains(base)) {
+        if (!weapon) {
             continue;
         }
         std::uint32_t index = 0;
@@ -140,8 +141,25 @@ inline std::optional<StackChoice> choose(RE::Actor& actor,
             if (!stack->GetCount()) {
                 continue;
             }
+            // Quest protection is stack-specific. A separate ordinary copy of
+            // the same base form should still be eligible for a normal drop.
+            if (item.IsQuestObject(index)) {
+                continue;
+            }
             if (weaponfilter::eligible(*weapon, stack->extra.get(), true)) {
-                return StackChoice{base, index, stack->GetCount(), attachments(stack->extra.get())};
+                // Keep only a genuine per-stack override. A null instance
+                // pointer tells BGSObjectInstance to use the base form's data;
+                // never wrap the weapon form's embedded default data as a
+                // separately ref-counted instance.
+                RE::TBO_InstanceData* instanceData = nullptr;
+                if (auto extra = stack->extra.get()) {
+                    if (auto instance = extra->GetByType<RE::ExtraInstanceData>();
+                        instance && instance->base == weapon && instance->data) {
+                        instanceData = instance->data.get();
+                    }
+                }
+                return StackChoice{base, index, stack->GetCount(), attachments(stack->extra.get()),
+                                   instanceData, stack->IsEquipped()};
             }
             if (excludedDropLogs++ < 60) {
                 REX::INFO("Death drop filtered {:08X} on actor {:08X}: non-loot or non-droppable weapon",
@@ -152,24 +170,17 @@ inline std::optional<StackChoice> choose(RE::Actor& actor,
     return {};
 }
 inline void drop(RE::Actor& actor) {
-    // Re-read stack indices after every operation; never hold an inventory lock
-    // while calling the engine's mutating RemoveItem routine.
-    std::unordered_set<RE::TESBoundObject*> skipped;
+    // Re-read stack indices after every operation; never hold the inventory
+    // lock while calling the engine's actor-specific DropObject routine.
     constexpr unsigned cap = 32;
     unsigned dropped = 0;
     for (unsigned i = 0; i < cap; ++i) {
         if (!actor.IsDead(false) || !actor.inventoryList || actor.IsDeleted() || actor.IsDisabled()) {
             break;
         }
-        auto c = choose(actor, skipped);
+        auto c = choose(actor);
         if (!c) {
             break;
-        }
-        // Conservative: if ANY copy of this base form is quest-bound, leave
-        // all copies of that base on the corpse.
-        if (actor.inventoryList->GetQuestItemCount(c->base) > 0) {
-            skipped.insert(c->base);
-            continue;
         }
         if (c->count > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) {
             break;
@@ -178,9 +189,12 @@ inline void drop(RE::Actor& actor) {
         if (before < c->count) {
             break;
         }
-        RE::TESObjectREFR::RemoveItemData request(c->base, static_cast<std::int32_t>(c->count));
-        request.stackData.push_back(c->index);
-        request.reason = RE::ITEM_REMOVE_REASON::KDropping;
+        // Build the exact selected stack instance. Actor::DropObject performs
+        // the engine's equipped-item handling, instead of generic container
+        // removal leaving a weapon instance attached to the actor's hand.
+        RE::BGSObjectInstance instance(c->base, c->instanceData);
+        RE::BSTSmallArray<std::uint32_t, 4> stackData;
+        stackData.push_back(c->index);
         // Small radial separation above the corpse, rather than a violent
         // impulse that could send legendary weapons through level geometry.
         auto loc = actor.GetPosition();
@@ -194,8 +208,9 @@ inline void drop(RE::Actor& actor) {
         loc.x += r * std::cos(a);
         loc.y += r * std::sin(a);
         loc.z += 48.f;
-        request.dropLoc = &loc;
-        auto result = actor.RemoveItem(request);
+        RE::NiPoint3 rotation{};
+        auto result = actor.DropObject(instance, &stackData, static_cast<std::int32_t>(c->count), &loc,
+                                       &rotation);
         auto after = actor.GetInventoryObjectCount(c->base);
         if (!result || before < after || before - after != c->count) {
             REX::WARN("Death drop stopped: uncertain engine result for {:08X}, before {}, after {}",
@@ -209,8 +224,8 @@ inline void drop(RE::Actor& actor) {
                       c->base->GetFormID());
             break;
         }
-        REX::INFO("Drop {:08X}: base and {} active OMODs match original stack", c->base->GetFormID(),
-                  c->mods.size());
+        REX::INFO("Drop {:08X}: base and {} active OMODs match original {} stack",
+                  c->base->GetFormID(), c->mods.size(), c->equipped ? "equipped" : "inventory");
         ++dropped;
         if (droppedHandles.size() < 128) {
             droppedHandles.push_back(result);
@@ -219,8 +234,9 @@ inline void drop(RE::Actor& actor) {
             auto now = Clock::now();
             launches.push_back({result, .24f * std::cos(a), .24f * std::sin(a), now + 50ms, now + 1500ms});
         }
-        REX::INFO("Death drop {:08X}: original stack {} x{}, new handle {:08X}", c->base->GetFormID(),
-                  c->index, c->count, result.get_handle());
+        REX::INFO("Death drop {:08X}: Actor::DropObject stack {} x{} ({}), new handle {:08X}",
+                  c->base->GetFormID(), c->index, c->count, c->equipped ? "equipped" : "inventory",
+                  result.get_handle());
     }
     if (dropped) {
         REX::INFO("Death drop: {} weapon stacks from {:08X}", dropped, actor.GetFormID());
