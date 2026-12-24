@@ -27,7 +27,7 @@ inline bool copyAnchorBuffers(RE::BSGeometry* g, std::uint8_t* vertices, std::si
     return false;
 #endif
 }
-inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoint3 target) {
+inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoint3 target, bool melee) {
     auto tri = obj.IsTriShape();
     if (!tri || tri->skinInstance || !tri->rendererData || !tri->numVertices || !tri->numTriangles ||
         tri->numTriangles > 100000) {
@@ -77,11 +77,15 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoi
         }
         vertices.push_back(p);
     }
-    // modelBound.center can land in empty space for concave or strongly
-    // asymmetric shapes (the tire iron is a useful example). Project the
-    // actual area centroid onto its own triangles so the beam starts on mesh.
-    auto centroid = anchoring::surfaceCentroid(vertices, indices);
-    auto anchorTarget = centroid.value_or(Vec3{target.x, target.y, target.z});
+    // For melee tools, modelBound.center can land in empty space for concave
+    // or strongly asymmetric geometry. Project the actual surface centroid
+    // back onto its triangles. Preserve the established firearm target.
+    Vec3 anchorTarget{target.x, target.y, target.z};
+    if (melee) {
+        if (auto centroid = anchoring::surfaceCentroid(vertices, indices)) {
+            anchorTarget = *centroid;
+        }
+    }
     auto point = anchoring::surfacePoint(vertices, indices, anchorTarget);
     if (!point) {
         return {};
@@ -282,7 +286,7 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
             bool triangle = false;
             if (!scores[chosen].explicitAnchor) {
                 auto& first = sources[chosen];
-                if (auto point = triangleAnchor(*first.obj, first.point)) {
+                if (auto point = triangleAnchor(*first.obj, first.point, melee)) {
                     first.point = *point;
                     triangle = true;
                 }
@@ -308,7 +312,7 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                             continue;
                         }
                         auto& source = sources[*alt];
-                        if (auto point = triangleAnchor(*source.obj, source.point)) {
+                        if (auto point = triangleAnchor(*source.obj, source.point, melee)) {
                             source.point = *point;
                             chosen = *alt;
                             triangle = true;
