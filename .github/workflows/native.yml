@@ -16,6 +16,11 @@ jobs:
           python tools/make_beam_assets.py
           python tools/make_light_plugin.py
           python tools/check_mcm.py
+      - name: Run portable C++ regression tests
+        run: |
+          cmake -S . -B build-tests
+          cmake --build build-tests --config Release
+          ctest --test-dir build-tests -C Release --output-on-failure
       - name: Pin CommonLibF4
         shell: pwsh
         run: |
