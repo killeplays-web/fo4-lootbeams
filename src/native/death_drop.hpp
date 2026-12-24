@@ -147,9 +147,16 @@ inline std::optional<StackChoice> choose(RE::Actor& actor) {
                 continue;
             }
             if (weaponfilter::eligible(*weapon, stack->extra.get(), true)) {
-                auto instanceData = item.GetInstanceData(index);
-                if (!instanceData) {
-                    instanceData = &weapon->weaponData;
+                // Keep only a genuine per-stack override. A null instance
+                // pointer tells BGSObjectInstance to use the base form's data;
+                // weapon->weaponData is embedded in the form and must not be
+                // handed to a ref-counted BGSObjectInstance wrapper.
+                RE::TBO_InstanceData* instanceData = nullptr;
+                if (auto extra = stack->extra.get()) {
+                    if (auto instance = extra->GetByType<RE::ExtraInstanceData>();
+                        instance && instance->base == weapon && instance->data) {
+                        instanceData = instance->data.get();
+                    }
                 }
                 return StackChoice{base, index, stack->GetCount(), attachments(stack->extra.get()),
                                    instanceData, stack->IsEquipped()};
