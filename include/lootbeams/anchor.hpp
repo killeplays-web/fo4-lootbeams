@@ -25,13 +25,33 @@ inline bool explicitName(std::string_view s) {
     auto n = normalized(s);
     return n == "lootanchor" || n == "lootbeamanchor" || n == "lbanchor";
 }
-inline float semantic(std::string_view s) {
+inline float semantic(std::string_view s, bool melee = false) {
     auto n = normalized(s);
     auto has = [&](std::string_view t) { return n.find(t) != std::string::npos; };
-    for (auto t :
-         {"collision", "havok", "muzzleflash", "projectile", "particle", "effect", "decal",  "glass",
-          "lens",      "scope", "sight",       "suppressor", "silencer", "muzzle", "barrel", "stock",
-          "magazine",  "ammo",  "cartridge",   "belt",       "trigger",  "grip",   "handle", "bipod"}) {
+
+    // Collision and transient effect meshes are never useful beam anchors.
+    // Firearm attachment names are also noise on melee models when present.
+    for (auto t : {"collision", "havok", "muzzleflash", "projectile", "particle", "effect", "decal",
+                   "glass", "lens", "scope", "sight", "suppressor", "silencer", "muzzle", "barrel",
+                   "stock", "magazine", "ammo", "cartridge", "belt", "trigger", "bipod"}) {
+        if (has(t)) {
+            return -.8f;
+        }
+    }
+    if (melee) {
+        // In melee NIFs, "handle" and "grip" commonly name the actual tool
+        // body rather than an optional firearm accessory. Treat the tire iron's
+        // long shaft/head vocabulary as core geometry.
+        for (auto t : {"tireiron", "tirewrench", "wrench", "crowbar", "melee", "weapon", "handle",
+                       "grip", "haft", "shaft", "head", "blade", "hammer", "hook", "spike", "claw",
+                       "club", "bat", "axe", "mace", "sword", "staff", "spear", "pipe", "rod", "body"}) {
+            if (has(t)) {
+                return 1.f;
+            }
+        }
+        return 0.f;
+    }
+    for (auto t : {"grip", "handle"}) {
         if (has(t)) {
             return -.8f;
         }
@@ -44,7 +64,7 @@ inline float semantic(std::string_view s) {
     }
     return 0.f;
 }
-inline std::optional<std::size_t> choose(std::span<const Shape> shapes) {
+inline std::optional<std::size_t> choose(std::span<const Shape> shapes, bool melee = false) {
     Vec3 center{};
     float weight = 0.f, largest = 0.f;
     for (auto& s : shapes) {
@@ -73,9 +93,9 @@ inline std::optional<std::size_t> choose(std::span<const Shape> shapes) {
         if (!finite(s.center) || !std::isfinite(s.radius) || s.radius <= .01f || s.radius > 1024.f) {
             continue;
         }
-        float meaning = semantic(s.name);
+        float meaning = semantic(s.name, melee);
         if (meaning == 0.f) {
-            meaning = semantic(s.parent) * .75f;
+            meaning = semantic(s.parent, melee) * .75f;
         }
         float central = 1.f / (1.f + length(s.center - center) / largest);
         float size = std::sqrt(s.radius / largest);
