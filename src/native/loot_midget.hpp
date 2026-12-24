@@ -137,14 +137,34 @@ inline void enforcePhysical(RE::Actor& actor) {
         }
     }
 }
-inline void apply(RE::Actor& actor, const std::string& label) {
+inline void apply(RE::Actor& actor, const std::string& label, RE::PlayerCharacter& player) {
     if (!actor.extraList) {
         actor.extraList.reset(new RE::ExtraDataList());
     }
     const auto display = std::string(namePrefix) + " - " + label;
     actor.extraList->SetOverrideName(display.c_str());
     enforcePhysical(actor);
-    REX::INFO("Loot Midget created: {:08X} ({})", actor.GetFormID(), label);
+
+    const auto difficulty = static_cast<int>(player.GetDifficultyLevel());
+    const auto multipliers = lootbeams::midget::difficultyMultipliers(difficulty);
+    if (auto values = RE::ActorValue::GetSingleton()) {
+        if (values->health) {
+            const float baseHealth = std::max(1.f, actor.GetBaseActorValue(*values->health));
+            const float targetHealth = std::max(1.f, baseHealth * multipliers.health);
+            actor.SetBaseActorValue(*values->health, targetHealth);
+            const float currentHealth = actor.GetActorValue(*values->health);
+            if (std::isfinite(currentHealth) && currentHealth < targetHealth) {
+                actor.RestoreActorValue(*values->health, targetHealth - currentHealth);
+            }
+        }
+        if (values->attackDamageMult) {
+            const float baseDamage = actor.GetBaseActorValue(*values->attackDamageMult);
+            const float safeBaseDamage = std::isfinite(baseDamage) && baseDamage > 0.f ? baseDamage : 1.f;
+            actor.SetBaseActorValue(*values->attackDamageMult, safeBaseDamage * multipliers.damage);
+        }
+    }
+    REX::INFO("Loot Midget created: {:08X} ({}), difficulty {}, health x{:.2f}, damage x{:.2f}",
+              actor.GetFormID(), label, difficulty, multipliers.health, multipliers.damage);
 }
 inline void buildCatalog() {
     if (catalogReady) return;
@@ -318,7 +338,7 @@ inline bool dropMidgetPack(RE::Actor& actor) {
     unsigned ordinal = 0;
     std::unordered_set<RE::TESFormID> used;
     std::vector<RE::TESObjectWEAP*> rolledWeapons;
-    for (unsigned i = 0; i < midget::weaponCounts[0]; ++i) {
+    for (unsigned i = 0; i < lootbeams::midget::weaponCounts[0]; ++i) {
         auto generated = legendaryWeapon();
         if (!generated || !generated->base || used.contains(generated->base->GetFormID())) {
             REX::WARN("Loot Midget {:08X}: couldn't generate a distinct legendary weapon", actor.GetFormID());
@@ -328,7 +348,7 @@ inline bool dropMidgetPack(RE::Actor& actor) {
         rolledWeapons.push_back(generated->base);
         dropWeapon(actor, generated->base, generated->extra, ordinal++);
     }
-    for (unsigned i = 0; i < midget::weaponCounts[1]; ++i) {
+    for (unsigned i = 0; i < lootbeams::midget::weaponCounts[1]; ++i) {
         auto weapon = tierWeapon(epicWeapons, used);
         if (!weapon) {
             REX::WARN("Loot Midget {:08X}: epic weapon pool exhausted", actor.GetFormID());
@@ -338,7 +358,7 @@ inline bool dropMidgetPack(RE::Actor& actor) {
         rolledWeapons.push_back(weapon);
         dropWeapon(actor, weapon, nullptr, ordinal++);
     }
-    for (unsigned i = 0; i < midget::weaponCounts[2]; ++i) {
+    for (unsigned i = 0; i < lootbeams::midget::weaponCounts[2]; ++i) {
         auto weapon = tierWeapon(rareWeapons, used);
         if (!weapon) {
             REX::WARN("Loot Midget {:08X}: rare weapon pool exhausted", actor.GetFormID());
@@ -358,7 +378,7 @@ inline bool dropMidgetPack(RE::Actor& actor) {
         auto melee = meleeWeapons[randomIndex(static_cast<unsigned>(meleeWeapons.size()))];
         dropWeapon(actor, melee, nullptr, ordinal++);
     }
-    const unsigned ammoCount = midget::ammoStacks({bonusArmor, bonusMelee});
+    const unsigned ammoCount = lootbeams::midget::ammoStacks({bonusArmor, bonusMelee});
     for (unsigned i = 0; i < ammoCount && !rolledWeapons.empty(); ++i) {
         auto weapon = rolledWeapons[randomIndex(static_cast<unsigned>(rolledWeapons.size()))];
         if (!weapon || !weapon->weaponData.ammo) continue;
@@ -479,7 +499,7 @@ inline void tick() {
             attempted.insert(id);
             it = candidates.erase(it);
             if (nearby >= 2 && roll(spawnChance)) {
-                apply(*actor, label);
+                apply(*actor, label, *player);
             }
         }
     }

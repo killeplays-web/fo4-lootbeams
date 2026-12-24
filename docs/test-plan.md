@@ -18,3 +18,6 @@ Use a separate save on Fallout 4 AE 1.11.240.
 - Check that every spawned item is an actual Actor::DropObject result, keeps its weapon OMODs, lands in a spread pattern, and receives a verified upward impulse where its physics body supports it.
 - Re-test the existing item-drop stack/attachment preservation and melee beam surface-centroid anchor behavior.
 - Actor-specific voice pitch is not yet included in this experimental implementation; it needs a separately verified NPC voice playback hook.
+
+
+- Check difficulty multipliers at Very Easy, Easy, Normal, Hard, Very Hard, Survival, and True Survival. New midgets use health multipliers 0.75x, 0.90x, 1.00x, 1.25x, 1.50x, 1.75x, and 1.75x; attack multipliers 0.25x, 0.50x, 1.00x, 1.50x, 2.00x, 3.00x, and 3.00x respectively.
