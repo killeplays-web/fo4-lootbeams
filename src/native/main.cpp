@@ -3,6 +3,7 @@
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "lootbeams/loot.hpp"
+#include "lootbeams/loot_midget.hpp"
 #include "death_drop.hpp"
 #include "visual.hpp"
 #include <atomic>

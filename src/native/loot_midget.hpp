@@ -153,8 +153,13 @@ inline void apply(RE::Actor& actor, const std::string& label, RE::PlayerCharacte
             const float targetHealth = std::max(1.f, baseHealth * multipliers.health);
             actor.SetBaseActorValue(*values->health, targetHealth);
             const float currentHealth = actor.GetActorValue(*values->health);
-            if (std::isfinite(currentHealth) && currentHealth < targetHealth) {
-                actor.RestoreActorValue(*values->health, targetHealth - currentHealth);
+            if (std::isfinite(currentHealth)) {
+                if (currentHealth < targetHealth) {
+                    actor.RestoreActorValue(*values->health, targetHealth - currentHealth);
+                } else if (currentHealth > targetHealth) {
+                    actor.ModActorValue(RE::ACTOR_VALUE_MODIFIER::kDamage, *values->health,
+                                        currentHealth - targetHealth);
+                }
             }
         }
         if (values->attackDamageMult) {
