@@ -13,16 +13,16 @@ struct DifficultyMultipliers {
 };
 // Fallout 4 DifficultyLevel: 0 Very Easy, 1 Easy, 2 Normal, 3 Hard,
 // 4 Very Hard, 5 Survival, 6 True Survival. Damage follows vanilla
-// enemy damage progression; health is a midget-only toughness curve.
+// Health and attack are midget-specific multipliers. The normal game difficulty\n// multiplier is applied separately by Fallout 4, so this avoids double scaling.
 constexpr DifficultyMultipliers difficultyMultipliers(int difficulty) {
     switch (difficulty) {
-        case 0: return {0.75f, 0.25f};
-        case 1: return {0.90f, 0.50f};
+        case 0: return {0.75f, 0.75f};
+        case 1: return {0.90f, 0.85f};
         case 2: return {1.00f, 1.00f};
-        case 3: return {1.25f, 1.50f};
-        case 4: return {1.50f, 2.00f};
-        case 5: return {1.75f, 3.00f};
-        case 6: return {1.75f, 3.00f};
+        case 3: return {1.25f, 1.15f};
+        case 4: return {1.50f, 1.30f};
+        case 5: return {1.75f, 1.50f};
+        case 6: return {1.75f, 1.50f};
         default: return {1.00f, 1.00f};
     }
 }

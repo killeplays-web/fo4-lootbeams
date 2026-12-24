@@ -20,4 +20,4 @@ Use a separate save on Fallout 4 AE 1.11.240.
 - Actor-specific voice pitch is not yet included in this experimental implementation; it needs a separately verified NPC voice playback hook.
 
 
-- Check difficulty multipliers at Very Easy, Easy, Normal, Hard, Very Hard, Survival, and True Survival. New midgets use health multipliers 0.75x, 0.90x, 1.00x, 1.25x, 1.50x, 1.75x, and 1.75x; attack multipliers 0.25x, 0.50x, 1.00x, 1.50x, 2.00x, 3.00x, and 3.00x respectively.
+- Check difficulty multipliers at Very Easy, Easy, Normal, Hard, Very Hard, Survival, and True Survival. New midgets use health multipliers 0.75x, 0.90x, 1.00x, 1.25x, 1.50x, 1.75x, and 1.75x; additional midget attack multipliers 0.75x, 0.85x, 1.00x, 1.15x, 1.30x, 1.50x, and 1.50x respectively. Fallout 4's own enemy damage multiplier remains active and is not duplicated.
