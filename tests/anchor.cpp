@@ -53,13 +53,15 @@ int main() {
     // projected anchor must land on one of the actual inner edges, not hover
     // at the centroid or use an offset bounding-sphere center.
     std::vector<Vec3> lVerts{{0, 0, 0}, {8, 0, 0}, {8, 2, 0},
-                             {2, 2, 0}, {2, 8, 0}, {0, 8, 0}};
-    std::vector<std::uint16_t> lIds{0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5};
+                             {0, 2, 0}, {2, 2, 0}, {2, 8, 0}, {0, 8, 0}};
+    // Two rectangles triangulated independently so the empty quadrant is not
+    // accidentally filled by a fan across the concave corner.
+    std::vector<std::uint16_t> lIds{0, 1, 2, 0, 2, 3, 3, 4, 5, 3, 5, 6};
     auto centroid = surfaceCentroid(lVerts, lIds);
     check(centroid && std::abs(centroid->x - 19.f / 7.f) < .001f &&
           std::abs(centroid->y - 19.f / 7.f) < .001f);
     auto surfaceAnchor = surfacePoint(lVerts, lIds, *centroid);
-    check(surfaceAnchor);
+    check(surfaceAnchor.has_value());
     bool onInnerVertical = std::abs(surfaceAnchor->x - 2.f) < .001f &&
                            surfaceAnchor->y >= 2.f && surfaceAnchor->y <= 8.f;
     bool onInnerHorizontal = std::abs(surfaceAnchor->y - 2.f) < .001f &&
