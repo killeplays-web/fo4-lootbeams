@@ -261,7 +261,7 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                     }
                 }
             }
-            // Don't propagate the name of the entire gun to all accessories.
+            // Propagate only positive core-part names to their child geometry.
             std::string context = anchoring::semantic(name, melee) > 0.f ? name : parent;
             if (auto node = obj->IsNode()) {
                 unsigned ordinal = 0;
@@ -294,7 +294,7 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                     auto alternatives = scores;
                     alternatives[chosen].radius = 0;
                     for (unsigned attempt = 0; !triangle && attempt < 2; ++attempt) {
-                        auto alt = anchoring::choose(alternatives);
+                        auto alt = anchoring::choose(alternatives, melee);
                         if (!alt) {
                             break;
                         }
