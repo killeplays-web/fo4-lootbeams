@@ -75,7 +75,12 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoi
         }
         vertices.push_back(p);
     }
-    auto point = anchoring::surfacePoint(vertices, indices, {target.x, target.y, target.z});
+    // modelBound.center can land in empty space for concave or strongly
+    // asymmetric shapes (the tire iron is a useful example). Project the
+    // actual area centroid onto its own triangles so the beam starts on mesh.
+    auto centroid = anchoring::surfaceCentroid(vertices, indices);
+    auto anchorTarget = centroid.value_or(Vec3{target.x, target.y, target.z});
+    auto point = anchoring::surfacePoint(vertices, indices, anchorTarget);
     if (!point) {
         return {};
     }
@@ -179,6 +184,9 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
         a.formID = item.GetFormID();
     }
     a.last = now;
+    auto base = item.GetObjectReference();
+    auto weapon = base ? base->As<RE::TESObjectWEAP>() : nullptr;
+    const bool melee = weapon && weapon->IsMeleeWeapon();
     if (a.valid) {
         auto obj = resolveAnchor(root, a.path);
         if (obj && reinterpret_cast<std::uintptr_t>(obj) == a.shapeID) {
@@ -254,7 +262,7 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                 }
             }
             // Don't propagate the name of the entire gun to all accessories.
-            std::string context = depth > 0 && anchoring::semantic(name) != 0.f ? name : parent;
+            std::string context = anchoring::semantic(name, melee) > 0.f ? name : parent;
             if (auto node = obj->IsNode()) {
                 unsigned ordinal = 0;
                 for (auto& child : node->children) {
@@ -267,7 +275,7 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
             }
         };
         visit(visit, &root, "", 0);
-        if (auto selected = anchoring::choose(scores)) {
+        if (auto selected = anchoring::choose(scores, melee)) {
             auto chosen = *selected;
             bool triangle = false;
             if (!scores[chosen].explicitAnchor) {
@@ -278,9 +286,9 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                 }
                 // Try up to two nearby, similarly meaningful body meshes.
                 // Avoid selecting a scope or barrel simply because it has CPU data.
-                auto meaning = [](const anchoring::Shape& s) {
-                    auto m = anchoring::semantic(s.name);
-                    return m == 0.f ? anchoring::semantic(s.parent) * .75f : m;
+                auto meaning = [&](const anchoring::Shape& s) {
+                    auto m = anchoring::semantic(s.name, melee);
+                    return m == 0.f ? anchoring::semantic(s.parent, melee) * .75f : m;
                 };
                 if (!triangle) {
                     auto alternatives = scores;
