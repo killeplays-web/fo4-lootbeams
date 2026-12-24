@@ -17,7 +17,7 @@ Use a separate save on Fallout 4 AE 1.11.240.
 - On death, verify two Legendary, three Epic, and three Rare ranged weapons, plus optional armor/melee and reduced ammo-stack count when either bonus item is rolled.
 - Check that every spawned item is an actual Actor::DropObject result, keeps its weapon OMODs, lands in a spread pattern, and receives a verified upward impulse where its physics body supports it.
 - Re-test the existing item-drop stack/attachment preservation and melee beam surface-centroid anchor behavior.
-- Actor-specific voice pitch is not yet included in this experimental implementation; it needs a separately verified NPC voice playback hook.
+- Verify that a Loot Midget's active voice lines are pitched to 1.20×, including dialogue-menu lines, and that ordinary NPC/player voices remain unchanged. Check line duration and lip-sync for drift.
 
 
 - Check difficulty multipliers at Very Easy, Easy, Normal, Hard, Very Hard, Survival, and True Survival. New midgets use health multipliers 0.75x, 0.90x, 1.00x, 1.25x, 1.50x, 1.75x, and 1.75x; additional midget attack multipliers 0.75x, 0.85x, 1.00x, 1.15x, 1.30x, 1.50x, and 1.50x respectively. Fallout 4's own enemy damage multiplier remains active and is not duplicated.

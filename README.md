@@ -10,7 +10,7 @@ Color-coded beams mark loose weapons, from common white to legendary orange. Bea
 2. Extract the download and install the inner ZIP with your mod manager. Enable `LootBeams.esp`.
 3. Launch through F4SE. Adjust filters, colors, and performance in MCM or the [INI](res/F4SE/Plugins/LootBeams.ini).
 
-Enemy weapon drops are experimental and off by default. [Setup and upgrades](docs/INSTALL.md) · [Enemy drops](docs/death-drops.md) · [Gameplay checks](docs/test-plan.md)
+Enemy weapon drops and Loot Midgets are experimental and off by default. [Setup and upgrades](docs/INSTALL.md) · [Enemy drops](docs/death-drops.md) · [Loot Midgets](docs/loot-midgets.md) · [Gameplay checks](docs/test-plan.md)
 
 ## Development
 
