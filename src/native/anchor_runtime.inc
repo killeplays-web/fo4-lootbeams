@@ -55,7 +55,6 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoi
     }
     std::vector<Vec3> vertices;
     vertices.reserve(tri->numVertices);
-    auto bound = tri->modelBound;
     for (unsigned i = 0; i < tri->numVertices; ++i) {
         auto src = bytes.data() + std::size_t(i) * stride;
         Vec3 p{};
@@ -68,9 +67,12 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoi
             std::memcpy(h, src, 6);
             p = {anchoring::halfPosition(h[0]), anchoring::halfPosition(h[1]), anchoring::halfPosition(h[2])};
         }
-        // Reject inconsistent layouts and malformed or stale buffers.
-        if (!finite(p) ||
-            length(p - Vec3{bound.center.x, bound.center.y, bound.center.z}) > bound.fRadius * 1.25f + 2.f) {
+        // Do not reject vertices against modelBound: some concave/asymmetric
+        // weapon meshes have bounds that do not enclose their actual triangles
+        // tightly. Validate finite, plausible local coordinates instead.
+        constexpr float maxLocalCoordinate = 8192.f;
+        if (!finite(p) || std::abs(p.x) > maxLocalCoordinate ||
+            std::abs(p.y) > maxLocalCoordinate || std::abs(p.z) > maxLocalCoordinate) {
             return {};
         }
         vertices.push_back(p);
