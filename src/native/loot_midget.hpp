@@ -56,6 +56,8 @@ struct Launch {
 inline std::unordered_map<RE::TESFormID, Candidate> candidates;
 inline std::unordered_map<std::uint32_t, PendingDeath> pendingDeaths;
 inline std::unordered_set<RE::TESFormID> attempted;
+// Every eligible hostile seen, rolled or not, so group size does not shrink after a roll.
+inline std::unordered_map<RE::TESFormID, RE::ObjectRefHandle> hostiles;
 inline std::unordered_set<std::uint32_t> processedDeaths;
 inline std::vector<Launch> launches;
 inline std::unordered_map<RE::TESFormID, RE::ObjectRefHandle> midgetHandles;
@@ -574,7 +576,7 @@ inline void queueDeath(RE::ObjectRefHandle handle) {
 inline void onLoaded(RE::TESFormID id, bool loaded) {
     if (!loaded || !id || !session.load()) return;
     std::lock_guard lock(queueMutex);
-    if (loadedQueue.size() < 2048) loadedQueue.push_back(id);
+    if (loadedQueue.size() < 16384) loadedQueue.push_back(id);
 }
 inline void seedLoadedActors() {
     if (auto tes = RE::TES::GetSingleton()) {
@@ -599,6 +601,7 @@ inline void clear() {
     candidates.clear();
     pendingDeaths.clear();
     attempted.clear();
+    hostiles.clear();
     processedDeaths.clear();
     launches.clear();
     blessings.clear();
@@ -623,20 +626,28 @@ inline void tick() {
     }
     if (enabled && player) {
         unsigned budget = 96;
-        for (auto id : batch) {
-            if (!budget--) break;
+        for (std::size_t index = 0; index < batch.size(); ++index) {
+            const auto id = batch[index];
             auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
             auto actor = ref ? ref->As<RE::Actor>() : nullptr;
             if (!actor) continue;
+            if (!budget) {
+                std::lock_guard lock(queueMutex);
+                loadedQueue.insert(loadedQueue.begin(), batch.begin() + index, batch.end());
+                break;
+            }
+            --budget;
             if (namedMidget(*actor)) {
                 midgetHandles.insert_or_assign(id, actor->GetHandle());
                 pitchedVoiceSoundIDs.erase(id);
                 enforcePhysical(*actor);
+                hostiles.insert_or_assign(id, actor->GetHandle());
                 continue;
             }
-            if (attempted.contains(id) || candidates.contains(id)) continue;
             std::string label;
             if (!hostileCandidate(*actor, player, &label)) continue;
+            hostiles.insert_or_assign(id, actor->GetHandle());
+            if (attempted.contains(id) || candidates.contains(id)) continue;
             if (candidates.size() < 512) {
                 candidates.emplace(id, Candidate{actor->GetHandle(), std::move(label), now + 1500ms, now + 9s});
             }
@@ -645,12 +656,18 @@ inline void tick() {
             auto ref = it->second.handle.get();
             auto actor = ref ? ref->As<RE::Actor>() : nullptr;
             if (!actor || actor->IsDeleted() || actor->IsDisabled() || actor->IsDead(false) ||
-                !actor->GetParentCell() || !player->GetParentCell() ||
-                !sharesSpace(*actor, *player) ||
+                !actor->GetParentCell()) {
+                it = candidates.erase(it);
+                continue;
+            }
+            if (!sharesSpace(*actor, *player) ||
                 std::hypot(actor->GetPosition().x - player->GetPosition().x,
                            actor->GetPosition().y - player->GetPosition().y,
                            actor->GetPosition().z - player->GetPosition().z) > 2400.f) {
-                it = candidates.erase(it);
+                // Not in range yet: check again later, with a fresh group-wait window.
+                it->second.due = now + 500ms;
+                it->second.expires = now + 9s;
+                ++it;
                 continue;
             }
             if (now < it->second.due) {
@@ -658,10 +675,11 @@ inline void tick() {
                 continue;
             }
             unsigned nearby = 0;
-            for (const auto& [otherID, otherCandidate] : candidates) {
-                auto otherRef = otherCandidate.handle.get();
+            for (const auto& [otherID, otherHandle] : hostiles) {
+                auto otherRef = otherHandle.get();
                 auto other = otherRef ? otherRef->As<RE::Actor>() : nullptr;
                 if (!other || !sharesSpace(*actor, *other) || other->IsDead(false) ||
+                    other->IsDeleted() || other->IsDisabled() ||
                     !other->GetHostileToActor(player)) {
                     continue;
                 }
