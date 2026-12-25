@@ -14,7 +14,7 @@ Use a separate save on Fallout 4 AE 1.11.240.
 - Keep the MCM switch off by default; test with a separate save.
 - Confirm that only hostile groups with at least two supported humanoid archetypes are rolled, and that the chance slider accepts 0–100%.
 - Verify a spawned actor is renamed, scaled to 20%, and receives a temporary +100 SpeedMult modifier.
-- On death, verify two Legendary, three Epic, and three Rare ranged weapons, plus optional armor/melee and reduced ammo-stack count when either bonus item is rolled.
+- On death, verify two Legendary, three Epic, and three Rare drops mixed across guns, melee and armor, two ammo stacks, and random mods that fit each item (more often and more valuable at higher tiers).
 - Check that every spawned item is an actual Actor::DropObject result, keeps its weapon OMODs, lands in a spread pattern, and receives a verified upward impulse where its physics body supports it.
 - Re-test the existing item-drop stack/attachment preservation and melee beam surface-centroid anchor behavior.
 - Verify that a Loot Midget's active voice lines are pitched to 1.20×, including dialogue-menu lines, and that ordinary NPC/player voices remain unchanged. Check line duration and lip-sync for drift.

@@ -3,10 +3,6 @@
 using namespace lootbeams::midget;
 void check(bool ok) { if (!ok) std::abort(); }
 int main() {
-    check(weaponCounts[0] == 2);
-    check(weaponCounts[1] == 3);
-    check(weaponCounts[2] == 3);
-    check(requiredWeapons == 8);
     check(difficultyMultipliers(0).health == 0.75f && difficultyMultipliers(0).damage == 0.75f);
     check(difficultyMultipliers(1).health == 0.90f && difficultyMultipliers(1).damage == 0.85f);
     check(difficultyMultipliers(2).health == 1.00f && difficultyMultipliers(2).damage == 1.00f);
@@ -15,8 +11,18 @@ int main() {
     check(difficultyMultipliers(5).health == 1.75f && difficultyMultipliers(5).damage == 1.50f);
     check(difficultyMultipliers(6).health == 1.75f && difficultyMultipliers(6).damage == 1.50f);
     check(difficultyMultipliers(99).health == 1.00f && difficultyMultipliers(99).damage == 1.00f);
-    check(ammoStacks({false, false}) == 4);
-    check(ammoStacks({true, false}) == 3);
-    check(ammoStacks({false, true}) == 3);
-    check(ammoStacks({true, true}) == 2);
+    unsigned hits = 0;
+    for (std::uint32_t id = 0xFF000000u; id < 0xFF000000u + 10000; ++id) {
+        check(!spawnRoll(id, 0));
+        check(spawnRoll(id, 100));
+        check(spawnRoll(id, 5) == spawnRoll(id, 5));
+        hits += spawnRoll(id, 5);
+    }
+    check(hits > 400 && hits < 600);
+    check(dropCounts[0] == 2 && dropCounts[1] == 3 && dropCounts[2] == 3);
+    check(modOdds[0].chance > modOdds[1].chance && modOdds[1].chance > modOdds[2].chance);
+    check(modOdds[0].picks > modOdds[1].picks && modOdds[1].picks > modOdds[2].picks);
+    check(ammoStackCount == 2);
+    check(ammoRange(1).low == 30 && ammoRange(1).high == 60);
+    check(ammoRange(100).low == 3 && ammoRange(100).high == 8);
 }

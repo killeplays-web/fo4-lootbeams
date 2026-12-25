@@ -74,6 +74,8 @@ Stats stats(const Data& d) {
             gun ? std::optional<float>(std::max(0, int(d.accuracyBonus))) : std::nullopt,
             d.speed > 0 ? std::optional<float>(d.speed) : std::nullopt};
 }
+// Effects listed in the game's legendary rules; filled by Loot Midgets.
+std::unordered_set<std::uint32_t> ruleLegendaryMods;
 bool legendary(const RE::ExtraDataList* extra) {
     if (!extra) {
         return false;
@@ -89,6 +91,9 @@ bool legendary(const RE::ExtraDataList* extra) {
         auto mod = RE::TESForm::GetFormByID<RE::BGSMod::Attachment::Mod>(entry.objectID);
         if (!mod) {
             continue;
+        }
+        if (ruleLegendaryMods.contains(entry.objectID)) {
+            return true;
         }
         auto slot = RE::BGSKeyword::GetTypedKeywordByIndex(RE::KeywordType::kAttachPoint,
                                                            mod->attachPoint.keywordIndex);

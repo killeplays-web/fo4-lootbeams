@@ -66,8 +66,18 @@ inline std::vector<RE::TESObjectWEAP*> epicWeapons;
 inline std::vector<RE::TESObjectWEAP*> rareWeapons;
 inline std::vector<RE::TESObjectWEAP*> meleeWeapons;
 inline std::vector<RE::TESObjectARMO*> armorForms;
+inline std::vector<RE::TESObjectWEAP*> epicMelee;
+inline std::vector<RE::TESObjectWEAP*> rareMelee;
+inline std::vector<RE::TESObjectARMO*> epicArmor;
+inline std::vector<RE::TESObjectARMO*> rareArmor;
 inline std::vector<RE::BGSMod::Attachment::Mod*> legendaryMods;
-inline RE::BGSKeyword* legendaryAttachPoint = nullptr;
+inline std::vector<RE::BGSMod::Attachment::Mod*> legendaryArmorMods;
+struct Blessing {
+    RE::ObjectRefHandle handle;
+    Clock::time_point due;
+    unsigned calls = 0;
+};
+inline std::vector<Blessing> blessings;
 inline bool catalogReady = false;
 inline std::mt19937 randomEngine{std::random_device{}()};
 
@@ -81,38 +91,53 @@ inline unsigned randomIndex(unsigned size) {
 inline bool roll(unsigned chance) {
     return chance >= 100 || (chance && std::uniform_int_distribution<unsigned>(1, 100)(randomEngine) <= chance);
 }
+struct KnownFaction {
+    RE::TESFormID id;
+    const char* plugin;
+    const char* label;
+};
+// Fallout 4 discards faction editor IDs at runtime, so match factions by FormID.
+inline constexpr std::array<KnownFaction, 10> knownFactions{{
+    {0x01CBED, "Fallout4.esm", "Raider"},
+    {0x058303, "Fallout4.esm", "Gunner"},
+    {0x05DE41, "Fallout4.esm", "Brotherhood"},
+    {0x077C6C, "Fallout4.esm", "Feral Ghoul"},
+    {0x13101D, "Fallout4.esm", "Forged"},
+    {0x00F438, "DLCNukaWorld.esm", "Disciple"},
+    {0x00F439, "DLCNukaWorld.esm", "Operator"},
+    {0x00F43A, "DLCNukaWorld.esm", "Pack"},
+    {0x004385, "DLCRobot.esm", "Rust Devil"},
+    {0x02FB84, "DLCCoast.esm", "Children of Atom"},
+}};
 inline std::optional<std::string> archetype(RE::Actor& actor) {
     auto npc = actor.GetNPC();
-    if (!npc || npc->IsUnique()) {
+    auto data = RE::TESDataHandler::GetSingleton();
+    if (!npc || !data || npc->IsUnique()) {
         return {};
     }
-    for (const auto& entry : npc->factions) {
-        if (!entry.faction || entry.rank < 0) {
-            continue;
+    for (const auto& known : knownFactions) {
+        auto faction = data->LookupForm<RE::TESFaction>(known.id, known.plugin);
+        if (!faction) continue;
+        for (const auto& entry : npc->factions) {
+            if (entry.faction == faction && entry.rank >= 0) return known.label;
         }
-        const char* raw = entry.faction->GetFormEditorID();
-        if (!raw || !*raw) {
-            continue;
-        }
-        std::string id(raw);
+    }
+    // Races keep their editor IDs, which also covers modded NPCs using them.
+    if (auto race = actor.race) {
+        std::string id(race->formEditorID.c_str());
         std::transform(id.begin(), id.end(), id.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (id.find("raider") != std::string::npos) return "Raider";
-        if (id.find("gunner") != std::string::npos) return "Gunner";
-        if (id.find("brotherhood") != std::string::npos || id.find("bos") != std::string::npos) return "Brotherhood";
-        if (id.find("synth") != std::string::npos) return "Synth";
-        if (id.find("supermutant") != std::string::npos || id.find("super_mutant") != std::string::npos) return "Super Mutant";
-        if (id.find("feralghoul") != std::string::npos || id.find("ghoul") != std::string::npos) return "Feral Ghoul";
-        if (id.find("trapper") != std::string::npos) return "Trapper";
-        if (id.find("childrenofatom") != std::string::npos || id.find("child_of_atom") != std::string::npos) return "Children of Atom";
-        if (id.find("operator") != std::string::npos) return "Operator";
-        if (id.find("disciple") != std::string::npos) return "Disciple";
-        if (id.find("pack") != std::string::npos) return "Pack";
-        if (id.find("forged") != std::string::npos) return "Forged";
-        if (id.find("rustdevil") != std::string::npos) return "Rust Devil";
-        if (id.find("nuka") != std::string::npos) return "Nuka-World";
+        if (id.find("behemoth") != std::string::npos) return {};
+        if (id.find("supermutant") != std::string::npos) return "Super Mutant";
+        if (id.find("feralghoul") != std::string::npos) return "Feral Ghoul";
+        if (id.find("synthgen") != std::string::npos) return "Synth";
     }
     return {};
+}
+// Skips creature skins and other non-playable or nameless utility armor.
+inline bool droppableArmor(RE::TESObjectARMO& armor) {
+    const auto name = armor.GetFullName();
+    return armor.GetPlayable(nullptr) && name && *name && armor.armorData.value > 0 && !armor.modelArray.empty();
 }
 inline bool sharesSpace(const RE::TESObjectREFR& a, const RE::TESObjectREFR& b) {
     auto ac = a.GetParentCell();
@@ -187,8 +212,10 @@ inline void buildCatalog() {
     rareWeapons.clear();
     meleeWeapons.clear();
     armorForms.clear();
-    legendaryMods.clear();
-    legendaryAttachPoint = RE::TESForm::GetFormByEditorID<RE::BGSKeyword>(RE::BSFixedString("ap_Legendary"));
+    epicMelee.clear();
+    rareMelee.clear();
+    epicArmor.clear();
+    rareArmor.clear();
     for (auto* weapon : data->GetFormArray<RE::TESObjectWEAP>()) {
         if (!weapon || weapon->IsBoundWeapon() || weapon->IsEmbeddedWeapon() ||
             !weaponfilter::eligible(*weapon, nullptr, true)) {
@@ -196,6 +223,9 @@ inline void buildCatalog() {
         }
         if (weapon->IsMeleeWeapon()) {
             meleeWeapons.push_back(weapon);
+            auto rating = ::classify(weapon, nullptr);
+            if (rating && rating->tier == Tier::epic) epicMelee.push_back(weapon);
+            if (rating && rating->tier == Tier::rare) rareMelee.push_back(weapon);
         }
         if (weapon->IsRangedWeapon() && weapon->weaponData.ammo) {
             rangedWeapons.push_back(weapon);
@@ -205,77 +235,219 @@ inline void buildCatalog() {
         }
     }
     for (auto* armor : data->GetFormArray<RE::TESObjectARMO>()) {
-        if (armor) armorForms.push_back(armor);
-    }
-    if (legendaryAttachPoint) {
-        for (auto* mod : data->GetFormArray<RE::BGSMod::Attachment::Mod>()) {
-            if (!mod) continue;
-            auto point = RE::BGSKeyword::GetTypedKeywordByIndex(RE::KeywordType::kAttachPoint,
-                                                               mod->attachPoint.keywordIndex);
-            if (point == legendaryAttachPoint) legendaryMods.push_back(mod);
-        }
+        if (!armor || !droppableArmor(*armor)) continue;
+        armorForms.push_back(armor);
+        // Same value bands the loot beams use for armor.
+        const auto tier = lootbeams::loot::byValue(armor->armorData.value, false).tier;
+        if (tier == Tier::epic) epicArmor.push_back(armor);
+        if (tier == Tier::rare) rareArmor.push_back(armor);
     }
     catalogReady = true;
-    REX::INFO("Loot Midget catalog: {} ranged, {} epic, {} rare, {} melee, {} armor, {} legendary OMODs",
+    REX::INFO("Loot Midget catalog: {} ranged, {} epic, {} rare, {} melee, {} armor",
               rangedWeapons.size(), epicWeapons.size(), rareWeapons.size(), meleeWeapons.size(),
-              armorForms.size(), legendaryMods.size());
+              armorForms.size());
 }
-inline std::optional<std::uint8_t> legendarySlot(RE::TESObjectWEAP& weapon) {
-    if (!legendaryAttachPoint) return {};
-    for (std::uint32_t i = 0; i < weapon.attachParents.size && i < 255; ++i) {
-        auto point = RE::BGSKeyword::GetTypedKeywordByIndex(RE::KeywordType::kAttachPoint,
-                                                            weapon.attachParents.array[i].keywordIndex);
-        if (point == legendaryAttachPoint) return static_cast<std::uint8_t>(i);
-    }
-    return {};
+// Give a weapon its default object-template parts (receiver, barrel, ...), as
+// modded weapons often define those, and their attach points, only there.
+inline RE::ExtraDataList* defaultExtra(RE::TESBoundObject& item) {
+    auto extra = new RE::ExtraDataList();
+    extra->SetCount(1);
+    RE::BGSMod::Template::Items::CreateInstanceDataForObjectAndExtra(item, *extra, nullptr, true);
+    return extra;
 }
-struct GeneratedWeapon {
-    RE::TESObjectWEAP* base = nullptr;
-    RE::ExtraDataList* extra = nullptr;
-};
-inline std::optional<GeneratedWeapon> legendaryWeapon() {
-    if (rangedWeapons.empty() || legendaryMods.empty()) return {};
-    for (unsigned attempt = 0; attempt < 128; ++attempt) {
-        auto weapon = rangedWeapons[randomIndex(static_cast<unsigned>(rangedWeapons.size()))];
-        auto mod = legendaryMods[randomIndex(static_cast<unsigned>(legendaryMods.size()))];
-        if (!weapon || !mod) continue;
-        auto slot = legendarySlot(*weapon);
-        if (!slot) continue;
-        auto extra = new RE::ExtraDataList();
-        extra->SetCount(1);
-        auto instance = new RE::BGSObjectInstanceExtra();
-        instance->AddMod(*mod, *slot, 0, true);
-        bool found = false;
-        for (const auto& entry : instance->GetIndexData()) {
-            if (!entry.disabled && entry.objectID == mod->GetFormID()) {
-                found = true;
-                break;
-            }
+// Mods the item's own templates use, so they are made for it. Mod collections
+// (which vanilla and modded templates rely on) are expanded to their members.
+inline void collectMods(RE::BGSMod::Attachment::Mod* mod, unsigned depth,
+                        std::unordered_set<RE::BGSMod::Attachment::Mod*>& out) {
+    if (!mod || depth > 6) return;
+    RE::BGSMod::Attachment::Mod::Data data{};
+    mod->GetData(data);
+    if (data.attachments && data.attachmentCount) {
+        for (std::uint32_t i = 0; i < data.attachmentCount; ++i) {
+            collectMods(data.attachments[i].mod, depth + 1, out);
         }
-        if (!found) {
-            delete instance;
-            delete extra;
+    } else if (!ruleLegendaryMods.contains(mod->GetFormID())) {
+        out.insert(mod);
+    }
+}
+inline std::int32_t modValue(RE::BGSMod::Attachment::Mod& mod) {
+    auto loose = mod.GetLooseMod();
+    return loose ? loose->GetFormValue() : 0;
+}
+inline void randomizeMods(RE::TESBoundObject& item, RE::BGSObjectInstanceExtra& instance,
+                          lootbeams::midget::ModOdds odds) {
+    std::unordered_set<RE::BGSMod::Attachment::Mod*> pool;
+    for (auto* combination : item.objectTemplate.items) {
+        if (!combination) continue;
+        RE::BGSMod::Container::Data data{};
+        combination->GetData(&data);
+        if (!data.attachments) continue;
+        for (std::uint32_t i = 0; i < data.attachmentCount; ++i) {
+            collectMods(data.attachments[i].mod, 0, pool);
+        }
+    }
+    std::unordered_map<std::uint16_t, std::vector<RE::BGSMod::Attachment::Mod*>> slots;
+    for (auto* mod : pool) slots[mod->attachPoint.keywordIndex].push_back(mod);
+    for (auto& [slot, mods] : slots) {
+        if (mods.size() < 2 || !roll(odds.chance)) continue;
+        RE::BGSMod::Attachment::Mod* best = nullptr;
+        for (unsigned i = 0; i < odds.picks; ++i) {
+            auto mod = mods[randomIndex(static_cast<unsigned>(mods.size()))];
+            if (!best || modValue(*mod) > modValue(*best)) best = mod;
+        }
+        instance.AddMod(*best, 0, 0, true);
+    }
+}
+// Default parts plus random upgrades; tier 0 legendary, 1 epic, 2 rare.
+inline RE::ExtraDataList* rolledExtra(RE::TESBoundObject& item, unsigned tier) {
+    auto extra = defaultExtra(item);
+    if (auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>()) {
+        randomizeMods(item, *instance, lootbeams::midget::modOdds[tier]);
+        extra->CreateInstanceData(&item, true);
+    }
+    return extra;
+}
+inline constexpr const char* legendaryScript = "LegendaryItemQuestScript";
+inline std::optional<std::size_t> legendaryQuestHandle(RE::BSScript::IVirtualMachine& vm) {
+    auto data = RE::TESDataHandler::GetSingleton();
+    auto quest = data ? data->LookupForm<RE::TESQuest>(0x1CCDA5, "Fallout4.esm") : nullptr;
+    if (!quest) return {};
+    auto& policy = vm.GetObjectHandlePolicy();
+    const auto handle = policy.GetHandleForObject(RE::BSScript::GetVMTypeID<RE::TESQuest>(), quest);
+    if (handle == policy.EmptyHandle()) return {};
+    return handle;
+}
+// Reads the weapon and armor effects the game itself can roll, including ones that mods
+// added to LegendaryModRules, whatever attach point they use.
+inline void refreshLegendaryMods() {
+    legendaryMods.clear();
+    legendaryArmorMods.clear();
+    auto game = RE::GameVM::GetSingleton();
+    auto vm = game ? game->GetVM() : nullptr;
+    if (!vm) return;
+    auto handle = legendaryQuestHandle(*vm);
+    RE::BSTSmartPointer<RE::BSScript::Object> script;
+    if (!handle || !vm->FindBoundObject(*handle, legendaryScript, false, script, false) || !script) return;
+    auto property = script->GetProperty("LegendaryModRules");
+    if (!property || !property->is<RE::BSScript::Array>()) return;
+    auto rules = RE::BSScript::get<RE::BSScript::Array>(*property);
+    if (!rules) return;
+    std::unordered_set<RE::TESFormID> seen;
+    for (std::uint32_t i = 0; i < rules->size(); ++i) {
+        auto& element = (*rules)[i];
+        if (!element.is<RE::BSScript::Struct>()) continue;
+        auto rule = RE::BSScript::get<RE::BSScript::Struct>(element);
+        if (!rule || !rule->type) continue;
+        auto member = rule->type->varNameIndexMap.find("LegendaryObjectMod");
+        if (member == rule->type->varNameIndexMap.end()) continue;
+        auto& value = rule->variables[member->second];
+        if (!value.is<RE::BSScript::Object>()) continue;
+        auto mod = RE::BSScript::UnpackVariable<RE::BGSMod::Attachment::Mod>(value);
+        if (!mod) continue;
+        const auto target = mod->targetFormType.get();
+        if (target != RE::ENUM_FORM_ID::kWEAP && target != RE::ENUM_FORM_ID::kARMO) continue;
+        if (seen.insert(mod->GetFormID()).second) {
+            (target == RE::ENUM_FORM_ID::kWEAP ? legendaryMods : legendaryArmorMods).push_back(mod);
+            ruleLegendaryMods.insert(mod->GetFormID());
+        }
+    }
+}
+// True when the assembled weapon has a slot that some rule effect fits.
+inline bool hasLegendarySlot(RE::TESBoundObject& item,
+                             const std::vector<RE::BGSMod::Attachment::Mod*>& mods) {
+    auto extra = defaultExtra(item);
+    auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
+    if (!instance) {
+        instance = new RE::BGSObjectInstanceExtra();
+        extra->AddExtra(instance);
+    }
+    std::unordered_set<std::uint16_t> tried;
+    bool fits = false;
+    for (auto* mod : mods) {
+        // One probe per distinct attach point is enough.
+        if (!tried.insert(mod->attachPoint.keywordIndex).second) continue;
+        instance->AddMod(*mod, 0, 0, true);
+        for (const auto& entry : instance->GetIndexData()) {
+            fits = fits || (!entry.disabled && entry.objectID == mod->GetFormID());
+        }
+        if (fits) break;
+    }
+    delete extra;
+    return fits;
+}
+// Let the game's script pick and attach the effect, so every allowed and
+// disallowed keyword rule (vanilla or modded) applies.
+inline bool requestLegendary(RE::TESObjectREFR& item) {
+    auto game = RE::GameVM::GetSingleton();
+    auto vm = game ? game->GetVM() : nullptr;
+    if (!vm) return false;
+    auto handle = legendaryQuestHandle(*vm);
+    if (!handle) return false;
+    RE::TESObjectREFR* target = &item;
+    RE::BGSListForm* none = nullptr;
+    return vm->DispatchMethodCall(*handle, legendaryScript, "AddLegendaryMod",
+                                  RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{}, target, none, none);
+}
+inline void tickBlessings() {
+    const auto now = Clock::now();
+    for (auto it = blessings.begin(); it != blessings.end();) {
+        if (now < it->due) {
+            ++it;
             continue;
         }
-        extra->AddExtra(instance);
-        extra->CreateInstanceData(weapon, true);
-        auto rating = ::classify(weapon, extra);
-        if (rating && rating->tier == Tier::legendary) return GeneratedWeapon{weapon, extra};
-        delete extra;
+        auto ref = it->handle.get();
+        if (!ref || ref->IsDeleted()) {
+            it = blessings.erase(it);
+            continue;
+        }
+        if (::legendary(ref->extraList.get())) {
+            REX::INFO("Loot Midget legendary effect confirmed on {:08X}", it->handle.get_handle());
+            it = blessings.erase(it);
+        } else if (it->calls < 2 && requestLegendary(*ref)) {
+            ++it->calls;
+            it->due = now + 3s;
+            ++it;
+        } else {
+            REX::WARN("Loot Midget: no legendary effect attached to {:08X}; check the legendary rules",
+                      it->handle.get_handle());
+            it = blessings.erase(it);
+        }
     }
-    return {};
 }
-inline RE::TESObjectWEAP* tierWeapon(const std::vector<RE::TESObjectWEAP*>& pool,
-                                      const std::unordered_set<RE::TESFormID>& used) {
-    if (pool.empty()) return nullptr;
-    for (unsigned attempt = 0; attempt < 64; ++attempt) {
-        auto weapon = pool[randomIndex(static_cast<unsigned>(pool.size()))];
-        if (weapon && !used.contains(weapon->GetFormID())) return weapon;
+template <class T>
+RE::TESBoundObject* pickFrom(const std::vector<T*>& pool, const std::unordered_set<RE::TESFormID>& used,
+                             const std::vector<RE::BGSMod::Attachment::Mod*>* legendarySlotFor) {
+    for (unsigned attempt = 0; !pool.empty() && attempt < 128; ++attempt) {
+        auto item = pool[randomIndex(static_cast<unsigned>(pool.size()))];
+        if (!item || used.contains(item->GetFormID())) continue;
+        if (legendarySlotFor && !hasLegendarySlot(*item, *legendarySlotFor)) continue;
+        return item;
+    }
+    return nullptr;
+}
+// Guns, melee and armor share every slot equally; an empty category is skipped.
+inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::TESFormID>& used) {
+    std::array<unsigned, 3> order{0, 1, 2};
+    std::shuffle(order.begin(), order.end(), randomEngine);
+    for (auto category : order) {
+        RE::TESBoundObject* item = nullptr;
+        if (category == 0) {
+            item = pickFrom(tier == 0 ? rangedWeapons : tier == 1 ? epicWeapons : rareWeapons, used,
+                            tier == 0 ? &legendaryMods : nullptr);
+        } else if (category == 1) {
+            item = pickFrom(tier == 0 ? meleeWeapons : tier == 1 ? epicMelee : rareMelee, used,
+                            tier == 0 ? &legendaryMods : nullptr);
+        } else {
+            item = pickFrom(tier == 0 ? armorForms : tier == 1 ? epicArmor : rareArmor, used,
+                            tier == 0 ? &legendaryArmorMods : nullptr);
+        }
+        if (item) return item;
     }
     return nullptr;
 }
 inline bool dropStack(RE::Actor& actor, RE::TESBoundObject* base, std::uint32_t count,
-                      RE::ExtraDataList* extra, unsigned ordinal) {
+                      RE::ExtraDataList* extra, unsigned ordinal,
+                     RE::ObjectRefHandle* dropped = nullptr) {
     if (!base || !actor.inventoryList || !count || count > 30000) return false;
     if (!extra) extra = new RE::ExtraDataList();
     extra->SetCount(static_cast<std::int16_t>(count));
@@ -336,75 +508,59 @@ inline bool dropStack(RE::Actor& actor, RE::TESBoundObject* base, std::uint32_t 
                   base->GetFormID());
         return false;
     }
+    if (dropped) *dropped = result;
     if (launches.size() < 64) {
         const auto now = Clock::now();
         launches.push_back({result, .34f * std::cos(angle), .34f * std::sin(angle), now + 60ms, now + 1800ms});
     }
     return true;
 }
-inline bool dropWeapon(RE::Actor& actor, RE::TESObjectWEAP* weapon, RE::ExtraDataList* extra, unsigned ordinal) {
-    if (!weapon) return false;
-    return dropStack(actor, weapon, 1, extra, ordinal);
-}
 inline bool dropMidgetPack(RE::Actor& actor) {
     buildCatalog();
-    if (epicWeapons.empty() || rareWeapons.empty() || rangedWeapons.empty() || legendaryMods.empty()) {
-        REX::WARN("Loot Midget {:08X}: required tier catalog is incomplete; no partial weapon pack generated",
-                  actor.GetFormID());
+    refreshLegendaryMods();
+    if (rangedWeapons.empty()) {
+        REX::WARN("Loot Midget {:08X}: weapon catalog is empty; nothing generated", actor.GetFormID());
         return false;
     }
     unsigned ordinal = 0;
     std::unordered_set<RE::TESFormID> used;
-    std::vector<RE::TESObjectWEAP*> rolledWeapons;
-    for (unsigned i = 0; i < lootbeams::midget::weaponCounts[0]; ++i) {
-        auto generated = legendaryWeapon();
-        if (!generated || !generated->base || used.contains(generated->base->GetFormID())) {
-            REX::WARN("Loot Midget {:08X}: couldn't generate a distinct legendary weapon", actor.GetFormID());
-            continue;
+    std::vector<RE::TESAmmo*> gunAmmo;
+    for (unsigned tier = 0; tier < lootbeams::midget::dropCounts.size(); ++tier) {
+        for (unsigned i = 0; i < lootbeams::midget::dropCounts[tier]; ++i) {
+            auto item = pickDrop(tier, used);
+            if (!item) {
+                REX::WARN("Loot Midget {:08X}: no item left for tier {}", actor.GetFormID(), tier);
+                continue;
+            }
+            used.insert(item->GetFormID());
+            auto extra = rolledExtra(*item, tier);
+            // Read the ammo from the modded instance: a receiver can change it.
+            RE::TESAmmo* ammo = nullptr;
+            if (auto weapon = item->As<RE::TESObjectWEAP>(); weapon && weapon->IsRangedWeapon()) {
+                ammo = weaponfilter::instance(*weapon, extra).ammo;
+            }
+            RE::ObjectRefHandle world;
+            if (!dropStack(actor, item, 1, extra, ordinal++, &world)) continue;
+            if (ammo && std::find(gunAmmo.begin(), gunAmmo.end(), ammo) == gunAmmo.end()) {
+                gunAmmo.push_back(ammo);
+            }
+            // Attach the legendary effect after the toss has finished.
+            if (tier == 0) blessings.push_back({world, Clock::now() + 2s});
         }
-        used.insert(generated->base->GetFormID());
-        rolledWeapons.push_back(generated->base);
-        dropWeapon(actor, generated->base, generated->extra, ordinal++);
     }
-    for (unsigned i = 0; i < lootbeams::midget::weaponCounts[1]; ++i) {
-        auto weapon = tierWeapon(epicWeapons, used);
-        if (!weapon) {
-            REX::WARN("Loot Midget {:08X}: epic weapon pool exhausted", actor.GetFormID());
-            continue;
-        }
-        used.insert(weapon->GetFormID());
-        rolledWeapons.push_back(weapon);
-        dropWeapon(actor, weapon, nullptr, ordinal++);
+    // Two ammo stacks, for two of the dropped guns where possible.
+    std::shuffle(gunAmmo.begin(), gunAmmo.end(), randomEngine);
+    if (gunAmmo.empty()) {
+        auto weapon = rangedWeapons[randomIndex(static_cast<unsigned>(rangedWeapons.size()))];
+        if (weapon && weapon->weaponData.ammo) gunAmmo.push_back(weapon->weaponData.ammo);
     }
-    for (unsigned i = 0; i < lootbeams::midget::weaponCounts[2]; ++i) {
-        auto weapon = tierWeapon(rareWeapons, used);
-        if (!weapon) {
-            REX::WARN("Loot Midget {:08X}: rare weapon pool exhausted", actor.GetFormID());
-            continue;
-        }
-        used.insert(weapon->GetFormID());
-        rolledWeapons.push_back(weapon);
-        dropWeapon(actor, weapon, nullptr, ordinal++);
+    for (unsigned i = 0; i < lootbeams::midget::ammoStackCount && !gunAmmo.empty(); ++i) {
+        auto ammo = gunAmmo[i % gunAmmo.size()];
+        const auto range = lootbeams::midget::ammoRange(ammo->value);
+        const auto quantity = std::uniform_int_distribution<unsigned>(range.low, range.high)(randomEngine);
+        dropStack(actor, ammo, quantity, nullptr, ordinal++);
     }
-    const bool bonusArmor = roll(30) && !armorForms.empty();
-    const bool bonusMelee = roll(30) && !meleeWeapons.empty();
-    if (bonusArmor) {
-        auto armor = armorForms[randomIndex(static_cast<unsigned>(armorForms.size()))];
-        dropStack(actor, armor, 1, nullptr, ordinal++);
-    }
-    if (bonusMelee) {
-        auto melee = meleeWeapons[randomIndex(static_cast<unsigned>(meleeWeapons.size()))];
-        dropWeapon(actor, melee, nullptr, ordinal++);
-    }
-    const unsigned ammoCount = lootbeams::midget::ammoStacks({bonusArmor, bonusMelee});
-    for (unsigned i = 0; i < ammoCount && !rolledWeapons.empty(); ++i) {
-        auto weapon = rolledWeapons[randomIndex(static_cast<unsigned>(rolledWeapons.size()))];
-        if (!weapon || !weapon->weaponData.ammo) continue;
-        const auto quantity = std::uniform_int_distribution<unsigned>(20, 45)(randomEngine);
-        dropStack(actor, weapon->weaponData.ammo, quantity, nullptr, ordinal++);
-    }
-    REX::INFO("Loot Midget {:08X}: attempted 8 weapon tiers, bonus armor {}, bonus melee {}, ammo stacks {}",
-              actor.GetFormID(), bonusArmor, bonusMelee, ammoCount);
+    REX::INFO("Loot Midget {:08X}: {} tiered items and ammo dropped or attempted", actor.GetFormID(), used.size());
     return true;
 }
 inline void queueDeath(RE::ObjectRefHandle handle) {
@@ -445,6 +601,7 @@ inline void clear() {
     attempted.clear();
     processedDeaths.clear();
     launches.clear();
+    blessings.clear();
     midgetHandles.clear();
     pitchedVoiceSoundIDs.clear();
 }
@@ -521,9 +678,11 @@ inline void tick() {
                 continue;
             }
             const auto label = it->second.archetype;
+            // A fixed roll per actor: reloading a save cannot reroll it.
+            const bool chosen = lootbeams::midget::spawnRoll(id, spawnChance);
             attempted.insert(id);
             it = candidates.erase(it);
-            if (nearby >= 2 && roll(spawnChance)) {
+            if (nearby >= 2 && chosen) {
                 apply(*actor, label, *player);
             }
         }
@@ -549,6 +708,7 @@ inline void tick() {
         if (!processedDeaths.insert(key).second) continue;
         dropMidgetPack(*actor);
     }
+    tickBlessings();
 }
 inline void tickVoicePitch() {
     if (!session || !enabled || midgetHandles.empty()) return;

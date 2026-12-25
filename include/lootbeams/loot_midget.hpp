@@ -1,12 +1,21 @@
 #pragma once
 #include <array>
+#include <cstdint>
 namespace lootbeams::midget {
-struct BonusDrops {
-    bool armor = false;
-    bool melee = false;
+inline constexpr std::array<unsigned, 3> dropCounts{2, 3, 3};  // legendary, epic, rare
+// Per mod slot: chance of a random mod, and how many candidates compete (best value wins).
+struct ModOdds {
+    unsigned chance;
+    unsigned picks;
 };
-inline constexpr std::array<unsigned, 3> weaponCounts{2, 3, 3};  // legendary, epic, rare
-inline constexpr unsigned requiredWeapons = weaponCounts[0] + weaponCounts[1] + weaponCounts[2];
+inline constexpr std::array<ModOdds, 3> modOdds{{{85, 3}, {60, 2}, {35, 1}}};  // legendary, epic, rare
+inline constexpr unsigned ammoStackCount = 2;
+struct Range {
+    unsigned low;
+    unsigned high;
+};
+// Expensive rounds (rockets, mini nukes and the like) come in small stacks.
+constexpr Range ammoRange(int value) { return value >= 20 ? Range{3, 8} : Range{30, 60}; }
 struct DifficultyMultipliers {
     float health;
     float damage;
@@ -26,10 +35,12 @@ constexpr DifficultyMultipliers difficultyMultipliers(int difficulty) {
         default: return {1.00f, 1.00f};
     }
 }
-// Four ammo stacks cover half of the eight guaranteed weapons. Optional armor and
-// melee drops consume a share of that budget, rather than inflating ammunition.
-constexpr unsigned ammoStacks(BonusDrops bonus) {
-    const unsigned reductions = static_cast<unsigned>(bonus.armor) + static_cast<unsigned>(bonus.melee);
-    return reductions >= requiredWeapons / 2 ? 0 : requiredWeapons / 2 - reductions;
+// Deterministic 0-99 bucket from the actor's reference ID (splitmix64 mix).
+constexpr bool spawnRoll(std::uint32_t refID, unsigned chance) {
+    std::uint64_t x = refID + 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    x ^= x >> 31;
+    return x % 100 < chance;
 }
 }  // namespace lootbeams::midget

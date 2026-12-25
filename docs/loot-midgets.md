@@ -8,7 +8,7 @@ Loot Midgets are an opt-in encounter variant. Keep the MCM switch off on a regul
 - Only supported hostile humanoid groups are considered; the feature waits until at least two nearby eligible hostile actors are present.
 - A selected actor is renamed, scaled to 20%, and receives a temporary +100 SpeedMult modifier.
 - Health and attack output receive additional difficulty-dependent multipliers. Fallout 4's own difficulty damage scaling remains active separately.
-- On death, the midget attempts to produce two Legendary, three Epic, and three Rare weapons, with optional armor/melee extras and a reduced ammo-stack budget. The generated drops use the actor inventory/drop path so stack counts and weapon OMODs can be checked.
+- On death, the midget attempts eight drops (two Legendary, three Epic, three Rare), each a gun, melee weapon or armor piece with equal chance, plus two ammo stacks. Higher tiers get random mods more often and favor more valuable ones.
 
 ## NPC voice pitch
 
