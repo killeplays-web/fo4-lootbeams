@@ -18,47 +18,49 @@ struct Stack {
     Identity key;
     std::uint32_t count;
     bool equipped;
+    bool operator==(const Stack&) const = default;
 };
 using Stacks = std::vector<Stack>;
 
-inline const Stack* findStack(const Stacks& stacks, const Identity& key) {
-    auto it = std::find_if(stacks.begin(), stacks.end(), [&](const auto& s) { return s.key == key; });
-    return it == stacks.end() ? nullptr : &*it;
-}
-inline bool unambiguous(const Stacks& stacks) {
-    if (stacks.size() > 32) return false;
+// One weapon identity can span several stacks (for example 1 equipped + 2 loose)
+// or sit in a single stack, so copies are always counted across stacks.
+inline std::uint32_t total(const Stacks& stacks, const Identity& key) {
+    std::uint32_t sum = 0;
     for (auto& s : stacks) {
-        if (!s.count || findStack(stacks, s.key) != &s) return false;
+        if (s.key == key) sum += s.count;
     }
-    return true;
+    return sum;
+}
+inline bool hasEquipped(const Stacks& stacks, const Identity& key) {
+    return std::any_of(stacks.begin(), stacks.end(), [&](const auto& s) { return s.equipped && s.key == key; });
+}
+inline bool readable(const Stacks& stacks) {
+    return stacks.size() <= 32 &&
+           std::all_of(stacks.begin(), stacks.end(), [](const auto& s) { return s.count != 0; });
 }
 
 struct SparePlan {
     Stacks expected;
     std::optional<Identity> keep;
+    // Stack order can change between reads; contents cannot.
     bool matches(const Stacks& now) const {
-        if (now.size() != expected.size() || !unambiguous(now)) return false;
-        for (auto& s : now) {
-            auto prior = findStack(expected, s.key);
-            if (!prior || prior->count != s.count || prior->equipped != s.equipped) return false;
-        }
-        return true;
+        return readable(now) && std::is_permutation(now.begin(), now.end(), expected.begin(), expected.end());
     }
     std::uint32_t available(const Stack& s) const {
         if (!s.count || s.key.quest) return 0;
-        if (keep && *keep == s.key) return s.count - 1;
-        return s.equipped ? 0 : s.count;
+        const bool kept = keep && *keep == s.key;
+        if (s.equipped) return kept ? s.count - 1 : 0;
+        // The reserved copy comes out of the equipped stack when there is one.
+        if (!kept || hasEquipped(expected, s.key)) return s.count;
+        return std::min(s.count, total(expected, s.key) - 1);
     }
     // Called only after the engine reports the requested inventory delta.
-    bool consume(const Identity& key, std::uint32_t count) {
-        for (auto it = expected.begin(); it != expected.end(); ++it) {
-            if (it->key != key) continue;
-            if (!count || count != available(*it)) return false;
-            it->count -= count;
-            if (!it->count) expected.erase(it);
-            return true;
-        }
-        return false;
+    bool consume(const Stack& stack, std::uint32_t count) {
+        auto it = std::find(expected.begin(), expected.end(), stack);
+        if (it == expected.end() || !count || count != available(*it)) return false;
+        it->count -= count;
+        if (!it->count) expected.erase(it);
+        return true;
     }
 };
 
@@ -67,30 +69,29 @@ struct LiveHand {
     Stacks before;
     std::uint64_t revision{};
 
-    // Only the equipped stack may have lost a copy. No changes to unrelated
-    // stacks, new identities, duplicate keys or ambiguous merges are accepted.
+    // Only the equipped identity may have lost a copy, and only one. Changes to
+    // other identities or new identities are rejected.
     std::optional<SparePlan> reconcile(const Stacks& now) const {
-        if (!base || !unambiguous(before) || !unambiguous(now)) return {};
-        bool seen = false;
-        std::size_t matched = 0;
-        SparePlan plan{now, {}};
+        if (!base || !readable(before) || !readable(now)) return {};
+        const Stack* hand = nullptr;
         for (auto& s : before) {
-            auto current = findStack(now, s.key);
-            if (current) ++matched;
-            if (!s.equipped) {
-                if (!current || current->equipped || current->count != s.count) return {};
-                continue;
-            }
-            if (seen) return {};
-            seen = true;
-            auto count = current ? current->count : 0u;
-            if (count == s.count) {
-                plan.keep = s.key;
-            } else if (count != s.count - 1 || (current && current->equipped)) {
-                return {};
-            }
+            if (!s.equipped) continue;
+            if (hand) return {};
+            hand = &s;
         }
-        if (!seen || matched != now.size()) return {};
+        if (!hand) return {};
+        for (auto& s : now) {
+            if (!total(before, s.key) || (s.equipped && s.key != hand->key)) return {};
+        }
+        for (auto& s : before) {
+            if (s.key != hand->key && total(now, s.key) != total(before, s.key)) return {};
+        }
+        const auto had = total(before, hand->key);
+        const auto has = total(now, hand->key);
+        if (has != had && has != had - 1) return {};
+        SparePlan plan{now, {}};
+        // Keep one if nothing left yet, or if the remainder is still flagged equipped.
+        if (has && (has == had || hasEquipped(now, hand->key))) plan.keep = hand->key;
         return plan;
     }
 };
