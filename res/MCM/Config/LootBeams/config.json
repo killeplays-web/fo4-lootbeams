@@ -279,7 +279,7 @@
         {
           "id": "bLootMidgets:LootMidget",
           "text": "Enable Loot Midgets",
-          "help": "Opening or looting a container for the first time can spawn a hostile Legendary Loot Midget on your position. Disabled by default.",
+          "help": "Prepare encounters nearby. Opening a container or taking an item can reveal a Loot Midget beside it. Sources roll again when reset.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
@@ -288,7 +288,7 @@
         {
           "id": "iChanceDresser:LootMidget",
           "text": "Dressers, desks and cabinets (%)",
-          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -300,7 +300,7 @@
         {
           "id": "iChanceAmmo:LootMidget",
           "text": "Ammo boxes (%)",
-          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -312,7 +312,7 @@
         {
           "id": "iChanceTrash:LootMidget",
           "text": "Trash cans and dumpsters (%)",
-          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -324,7 +324,7 @@
         {
           "id": "iChanceMailbox:LootMidget",
           "text": "Mailboxes (%)",
-          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -336,13 +336,22 @@
         {
           "id": "iChanceOther:LootMidget",
           "text": "Other containers (%)",
-          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
             "min": 0,
             "max": 100,
             "step": 1
+          }
+        },
+        {
+          "id": "bMidgetBurst:LootMidget",
+          "text": "Golden spawn burst",
+          "help": "Show a brief flash, dust and golden sparks when a Loot Midget appears. Independent of beam particles.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
           }
         },
         {

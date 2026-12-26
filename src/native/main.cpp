@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <RE/Fallout.h>
+#include <RE/B/bhkPickData.h>
+#include <RE/C/COL_LAYER.h>
+#include "lootbeams/encounter.hpp"
 #include <RE/M/MiddleHighProcessData.h>
 #include <RE/P/ProcessLists.h>
 #include <RE/S/SIT_SLEEP_STATE.h>
@@ -236,6 +239,8 @@ void loop() {
             auto player = RE::PlayerCharacter::GetSingleton();
             if (!ui || !player || !player->GetParentCell() ||
                 ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))) {
+                lootmidget::burst::clear();
+                lootmidget::clearPlans();
                 visual::clear();
                 visual::weaponAnchors.clear();
                 resetTracking();
@@ -256,6 +261,7 @@ void loop() {
                     deathdrop::loadConfig(currentSettings);
                 }
             }
+            lootmidget::frame(*player, dt);
             if (now - lastDrop >= 250ms) {
                 deathdrop::tick();
                 lootmidget::tick();

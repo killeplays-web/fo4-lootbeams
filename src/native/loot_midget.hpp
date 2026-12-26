@@ -36,13 +36,14 @@ inline bool enabled = false;
 inline std::array<unsigned, lootbeams::midget::sourceCount> chances{5, 5, 5, 5, 5};
 inline unsigned sizePercent = 50;
 inline bool debug = false;
-inline Clock::time_point nextRegister{}, lastSpawnTick{};
+inline Clock::time_point nextRegister{};
 struct Spawn {
     RE::ObjectRefHandle handle;
-    std::string label;
-    Clock::time_point expires;
-    Clock::time_point since{};
-    std::uintptr_t root = 0;
+    RE::TESFormID id;
+    unsigned scale;
+    encounter::Point spot;
+    float age = 0, stable = 0;
+    std::uintptr_t root = 0, controller = 0;
 };
 inline std::vector<Spawn> spawns;
 struct SpawnBase {
@@ -53,7 +54,12 @@ struct SpawnBase {
 inline std::vector<std::vector<SpawnBase>> spawnGroups;
 // Containers already used. Saved in the F4SE co-save, so clear() leaves it alone.
 inline std::mutex openedMutex;
-inline std::unordered_set<RE::TESFormID> opened;
+inline encounter::Ledger ledger;
+inline std::unordered_set<RE::TESFormID> resetIDs;
+inline std::atomic_bool resetsPending{false};
+// IDs of owned actors between Enable and controller verification.
+inline std::unordered_map<RE::TESFormID,unsigned> unverified;
+#include "midget_burst.inc"
 struct PendingDeath {
     RE::ObjectRefHandle handle;
     Clock::time_point due;
@@ -93,6 +99,7 @@ inline bool catalogReady = false;
 inline std::mt19937 randomEngine{std::random_device{}()};
 
 inline bool namedMidget(RE::Actor& actor) {
+    if (!actor.extraList) return false;
     const auto name = actor.GetDisplayFullName();
     return name && std::string_view(name).starts_with(namePrefix);
 }
@@ -183,11 +190,17 @@ inline bool ready(RE::Actor& actor, RE::Actor& player) {
     auto process = actor.currentProcess;
     return process && process->high && process->middleHigh && process->middleHigh->charController;
 }
-inline void enforcePhysical(RE::Actor& actor) {
-    // SetScale resets actor physics. Only resize a newly selected, stable actor.
-    if (lootbeams::midget::shouldResize(actor.refScale, sizePercent)) {
-        actor.SetScale(static_cast<float>(sizePercent) / 100.f);
-    }
+inline bool configure(RE::Actor& actor, const std::string& label) {
+    if (!actor.extraList) actor.extraList.reset(new RE::ExtraDataList());
+    const auto display = std::string(namePrefix) + " - " + label;
+    actor.extraList->SetOverrideName(display.c_str());
+    if (!namedMidget(actor)) return false;
+    if (midget::shouldResize(actor.refScale,sizePercent)) actor.SetScale(sizePercent / 100.f);
+    return true;
+}
+inline void finish(RE::Actor& actor, RE::PlayerCharacter& player) {
+    midgetHandles.insert_or_assign(actor.GetFormID(), actor.GetHandle());
+    pitchedVoiceSoundIDs.erase(actor.GetFormID());
     if (auto av = RE::ActorValue::GetSingleton(); av && av->speedMult) {
         auto speed = av->speedMult;
         // Avoid stacking with an existing temporary speed bonus.
@@ -196,26 +209,6 @@ inline void enforcePhysical(RE::Actor& actor) {
             actor.ModActorValue(RE::ACTOR_VALUE_MODIFIER::kTemporary, *speed, 100.f - current);
         }
     }
-}
-inline void apply(RE::Actor& actor, const std::string& label, RE::PlayerCharacter& player) {
-    if (!actor.extraList) {
-        actor.extraList.reset(new RE::ExtraDataList());
-    }
-    const auto display = std::string(namePrefix) + " - " + label;
-    actor.extraList->SetOverrideName(display.c_str());
-    if (!namedMidget(actor)) {
-        REX::WARN("Loot Midget {:08X}: name override unconfirmed, skipping physical changes", actor.GetFormID());
-        return;
-    }
-    midgetHandles.insert_or_assign(actor.GetFormID(), actor.GetHandle());
-    pitchedVoiceSoundIDs.erase(actor.GetFormID());
-    const auto beforeScale = actor.refScale;
-    enforcePhysical(actor);
-    REX::INFO("Loot Midget {:08X}: reference scale {}% -> {}%, 3D {}, controller {}",
-              actor.GetFormID(), beforeScale, actor.refScale, actor.Get3D() != nullptr,
-              actor.currentProcess && actor.currentProcess->middleHigh &&
-              actor.currentProcess->middleHigh->charController);
-
     const auto difficulty = static_cast<int>(player.GetDifficultyLevel());
     const auto multipliers = lootbeams::midget::difficultyMultipliers(difficulty);
     if (auto values = RE::ActorValue::GetSingleton()) {
@@ -239,8 +232,8 @@ inline void apply(RE::Actor& actor, const std::string& label, RE::PlayerCharacte
             actor.SetBaseActorValue(*values->attackDamageMult, safeBaseDamage * multipliers.damage);
         }
     }
-    REX::INFO("Loot Midget created: {:08X} ({}), difficulty {}, health x{:.2f}, damage x{:.2f}",
-              actor.GetFormID(), label, difficulty, multipliers.health, multipliers.damage);
+    REX::INFO("Loot Midget created: {:08X}, difficulty {}, health x{:.2f}, damage x{:.2f}",
+              actor.GetFormID(), difficulty, multipliers.health, multipliers.damage);
 }
 inline void buildCatalog() {
     if (catalogReady) return;
@@ -629,95 +622,32 @@ inline void registerMidgets() {
         }
     }
 }
-inline void spawnAtPlayer(RE::PlayerCharacter& player) {
-    auto data = RE::TESDataHandler::GetSingleton();
-    auto cell = player.GetParentCell();
-    if (!data || !cell || spawnGroups.empty()) {
-        REX::WARN("Loot Midget: nothing to spawn");
-        return;
+#include "midget_planning.inc"
+// AE 1.11.240: GameScript::BasicEventHandler's TESResetEvent sink
+// (+0x170) registers via 0x52DFE0. Sender 0x52E040 passes one smart
+// reference to the dispatcher after the cell's per-reference reset.
+struct SourceReset { RE::NiPointer<RE::TESObjectREFR> reference; };
+static_assert(sizeof(SourceReset) == 8);
+class ResetSink final : public RE::BSTEventSink<SourceReset> {
+  public:
+    RE::BSEventNotifyControl ProcessEvent(const SourceReset& event,
+                                          RE::BSTEventSource<SourceReset>*) override {
+        if (event.reference) {
+            const auto id = event.reference->GetFormID();
+            std::lock_guard lock(openedMutex);
+            if (ledger.reset(id)) {
+                resetIDs.insert(id);
+                resetsPending = true;
+            }
+        }
+        return RE::BSEventNotifyControl::kContinue;
     }
-    auto& group = spawnGroups[randomIndex(static_cast<unsigned>(spawnGroups.size()))];
-    auto& base = group[randomIndex(static_cast<unsigned>(group.size()))];
-    // The player's position is the one spot known to be inside the level.
-    RE::NEW_REFR_DATA request;
-    request.location = player.GetPosition();
-    request.object = base.npc;
-    request.interior = cell->IsInterior() ? cell : nullptr;
-    request.world = cell->IsInterior() ? nullptr : cell->worldSpace;
-    auto handle = data->CreateReferenceAtLocation(request);
-    if (!handle) {
-        REX::WARN("Loot Midget: spawn of {:08X} failed", base.npc->GetFormID());
-        return;
-    }
-    REX::INFO("Loot Midget: spawned {} from base {:08X}", base.label, base.npc->GetFormID());
-    spawns.push_back({handle, base.label, Clock::now() + 15s});
-}
-inline void onContainer(RE::TESFormID id) {
-    if (!session || !enabled) return;
-    auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
-    // FF-prefixed references are runtime objects, such as player-built storage.
-    if (!ref || id >= 0xFF000000) return;
-    auto base = ref->GetObjectReference();
-    auto container = base ? base->As<RE::TESObjectCONT>() : nullptr;
-    auto player = RE::PlayerCharacter::GetSingleton();
-    if (!container || !player) return;
-    // A locked container counts once it has been unlocked.
-    if (auto lock = ref->GetLock();
-        lock && (lock->flags & static_cast<std::uint8_t>(RE::REFR_LOCK::Flags::kLocked))) return;
-    const auto model = container->GetModel();
-    const auto source = static_cast<unsigned>(lootbeams::midget::sourceFor(model ? model : ""));
-    const auto chance = chances[source];
-    if (!chance) return;
-    {
-        std::lock_guard lock(openedMutex);
-        if (!opened.insert(id).second) return;
-    }
-    const bool chosen = roll(chance);
-    if (debug) {
-        REX::INFO("Loot Midget container {:08X}: model {}, source {}, chance {}%, {}", id,
-                  model ? model : "", source, chance, chosen ? "spawn" : "no spawn");
-    }
-    if (chosen) spawnAtPlayer(*player);
-}
-inline void tickSpawns(RE::PlayerCharacter& player, Clock::time_point now) {
-    // Menus pause this tick; do not count that time against a pending spawn.
-    const bool paused = lastSpawnTick != Clock::time_point{} && now - lastSpawnTick > 2s;
-    lastSpawnTick = now;
-    for (auto it = spawns.begin(); it != spawns.end();) {
-        if (paused) {
-            it->expires = now + 15s;
-            it->root = 0;
-        }
-        auto ref = it->handle.get();
-        auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-        if (!actor || actor->IsDeleted() || actor->IsDead(false) || now >= it->expires) {
-            REX::INFO("Loot Midget: a spawn was left unconverted");
-            it = spawns.erase(it);
-            continue;
-        }
-        if (!ready(*actor, player)) {
-            it->root = 0;
-            ++it;
-            continue;
-        }
-        const auto root = reinterpret_cast<std::uintptr_t>(actor->Get3D());
-        if (it->root != root) {
-            it->root = root;
-            it->since = now;
-        }
-        if (now - it->since < 1500ms) {
-            ++it;
-            continue;
-        }
-        if (actor->GetHostileToActor(&player)) {
-            apply(*actor, it->label, player);
-        } else {
-            REX::INFO("Loot Midget {:08X}: spawn is not hostile, removing it", actor->GetFormID());
-            actor->Disable();
-            actor->SetDelete(true);
-        }
-        it = spawns.erase(it);
-    }
+};
+inline ResetSink resetSink;
+inline void registerResetSink() {
+    using Source = RE::BSTEventSource<SourceReset>;
+    static REL::Relocation<Source* (*)()> getSource{REL::ID(2201865)};
+    if (auto source = getSource()) source->RegisterSink(&resetSink);
 }
 class ActivateSink final : public RE::BSTEventSink<RE::TESActivateEvent>,
                            public RE::BSTEventSink<RE::TESContainerChangedEvent> {
@@ -749,27 +679,54 @@ class ActivateSink final : public RE::BSTEventSink<RE::TESActivateEvent>,
 };
 inline ActivateSink activateSink;
 inline constexpr std::uint32_t openedRecord = 'OPEN';
+inline constexpr std::uint32_t wonRecord = 'WON1', missRecord = 'MISS', pendingRecord = 'PEND';
 inline void saveOpened(const F4SE::SerializationInterface* io) {
     std::lock_guard lock(openedMutex);
-    if (!io->OpenRecord(openedRecord, 1)) return;
-    for (auto id : opened) io->WriteRecordData(id);
+    if (io->OpenRecord(openedRecord,1)) {
+        for (auto id : ledger.opened) io->WriteRecordData(id);
+    }
+    for (auto type : {wonRecord,missRecord}) {
+        if (!io->OpenRecord(type,1)) continue;
+        for (auto [id,won] : ledger.rolls) if (won == (type == wonRecord)) io->WriteRecordData(id);
+    }
+    if (io->OpenRecord(pendingRecord,1)) {
+        for (auto [id,scale] : unverified) {
+            io->WriteRecordData(id);
+            io->WriteRecordData(scale);
+        }
+    }
 }
 inline void loadOpened(const F4SE::SerializationInterface* io) {
     std::lock_guard lock(openedMutex);
-    opened.clear();
+    ledger = {};
+    resetIDs.clear();
+    resetsPending = false;
+    unverified.clear();
     std::uint32_t type = 0, version = 0, length = 0;
     while (io->GetNextRecordInfo(type, version, length)) {
-        if (type != openedRecord || version != 1) continue;
-        for (std::uint32_t i = 0; i < length / sizeof(std::uint32_t); ++i) {
-            std::uint32_t id = 0;
+        if (version != 1 || (type != openedRecord && type != wonRecord &&
+            type != missRecord && type != pendingRecord)) continue;
+        unsigned stride = type == pendingRecord ? 8 : 4;
+        for (unsigned i=0; i<length/stride; ++i) {
+            std::uint32_t id = 0, scale = 0;
             if (io->ReadRecordData(id) != sizeof(id)) break;
-            if (auto resolved = io->ResolveFormID(id)) opened.insert(*resolved);
+            if (type == pendingRecord && io->ReadRecordData(scale) != sizeof(scale)) break;
+            auto resolved = io->ResolveFormID(id);
+            if (!resolved) continue;
+            if (type == pendingRecord) {
+                if (*resolved >= 0xFF000000 && unverified.size() < encounter::maxPrepared)
+                    unverified[*resolved] = scale;
+            } else if (type == openedRecord) ledger.opened.insert(*resolved);
+            else ledger.rolls[*resolved] = type == wonRecord;
         }
     }
 }
 inline void revertOpened(const F4SE::SerializationInterface*) {
     std::lock_guard lock(openedMutex);
-    opened.clear();
+    ledger = {};
+    resetIDs.clear();
+    resetsPending = false;
+    unverified.clear();
 }
 inline void registerSerialization() {
     if (auto io = F4SE::GetSerializationInterface()) {
@@ -782,6 +739,7 @@ inline void registerSerialization() {
     }
 }
 inline void loadConfig(const settings::Values& values) {
+    burst::enabled = settings::number(values, "lootmidget:bMidgetBurst", 1, 0, 1) != 0;
     enabled = settings::number(values, "lootmidget:bLootMidgets", 0, 0, 1) != 0;
     constexpr std::array<const char*, lootbeams::midget::sourceCount> keys{
         "lootmidget:iChanceDresser", "lootmidget:iChanceAmmo", "lootmidget:iChanceTrash",
@@ -791,6 +749,12 @@ inline void loadConfig(const settings::Values& values) {
     }
     sizePercent = static_cast<unsigned>(settings::number(values, "lootmidget:iLootMidgetSize", 50, 20, 100));
     debug = settings::number(values, "main:bDebugLog", 0, 0, 1) != 0;
+    if (!enabled) { clearPlans(); burst::clear(); }
+    else {
+        plans.clear();
+        nextSurvey = {};
+        surveyCell = 0;
+    }
     REX::INFO("Loot Midgets: {}, chances {}/{}/{}/{}/{}%, size {}%", enabled ? "enabled" : "disabled",
               chances[0], chances[1], chances[2], chances[3], chances[4], sizePercent);
 }
@@ -798,7 +762,9 @@ inline void clear() {
     session = false;
     ++epoch;
     spawns.clear();
-    lastSpawnTick = nextRegister = {};
+    clearPlans();
+    burst::clear();
+    nextRegister = {};
     pendingDeaths.clear();
     processedDeaths.clear();
     launches.clear();
@@ -811,18 +777,26 @@ inline void begin(const settings::Values& values) {
     loadConfig(values);
     buildCatalog();
     buildSpawnList();
+    {
+        std::lock_guard lock(openedMutex);
+        std::erase_if(unverified, [](auto& entry) {
+            auto actor = RE::TESForm::GetFormByID<RE::Actor>(entry.first);
+            if (!actor || actor->IsDeleted() || !namedMidget(*actor)) return true;
+            spawns.push_back({actor->GetHandle(),entry.first,entry.second,point(actor->GetPosition())});
+            return false;
+        });
+    }
     session = true;
 }
 inline void tick() {
     if (!session) return;
     auto now = Clock::now();
     auto player = RE::PlayerCharacter::GetSingleton();
-    if (player) {
+    if (player && enabled) {
         if (now >= nextRegister) {
             nextRegister = now + 2s;
             registerMidgets();
         }
-        tickSpawns(*player, now);
     }
     for (auto it = pendingDeaths.begin(); it != pendingDeaths.end();) {
         if (now >= it->second.expires) {
@@ -937,7 +911,10 @@ class DeathSink final : public RE::BSTEventSink<RE::TESDeathEvent> {
                 if (!session || epoch.load() != e) return;
                 auto ref = handle.get();
                 auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-                if (actor && namedMidget(*actor)) queueDeath(handle);
+                if (actor && namedMidget(*actor)) {
+                    std::lock_guard lock(openedMutex);
+                    if (!unverified.contains(actor->GetFormID())) queueDeath(handle);
+                }
             });
         }
         return RE::BSEventNotifyControl::kContinue;
@@ -951,6 +928,7 @@ inline void registerSink() {
         source->RegisterSink(&deathSink);
         registered = true;
     }
+    registerResetSink();
     static bool activation = false, containers = false;
     if (auto source = RE::TESActivateEvent::GetEventSource(); source && !activation) {
         source->RegisterSink(&activateSink);
