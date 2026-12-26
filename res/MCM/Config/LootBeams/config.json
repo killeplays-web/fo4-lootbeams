@@ -110,7 +110,7 @@
     {
       "id": "iMinimumRarity:Main",
       "text": "Minimum rarity",
-      "help": "Lowest displayed rarity.",
+      "help": "Minimum gear and ammo rarity. Collectibles and aid have their own switches.",
       "type": "stepper",
       "valueOptions": {
         "sourceType": "ModSettingInt",
@@ -365,6 +365,15 @@
             "max": 100,
             "step": 5
           }
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Loot filters",
+      "content": [
+        {
+          "type": "section",
+          "text": "Gear and ammunition"
         },
         {
           "id": "bArmor:Main",
@@ -385,24 +394,102 @@
           }
         },
         {
-          "id": "bValuables:Main",
-          "text": "Valuable miscellaneous items",
-          "help": "Show loose miscellaneous items at or above the minimum base value.",
+          "type": "section",
+          "text": "Collectibles"
+        },
+        {
+          "id": "bMagazines:Main",
+          "text": "Magazines and comics",
+          "help": "Cyan beams for perk magazines, catalogs and comics.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
         },
         {
-          "id": "iMinValue:Main",
-          "text": "Minimum value in caps",
-          "help": "Only affects valuable miscellaneous items.",
+          "id": "bBobbleheads:Main",
+          "text": "Bobbleheads",
+          "help": "Cyan beams for bobbleheads, including custom sets.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bRecipes:Main",
+          "text": "Recipes and schematics",
+          "help": "Cyan beams for recipes, brewing tapes and schematics.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bOtherCollectibles:Main",
+          "text": "Other collectibles",
+          "help": "Cyan beams for game tapes, tagged collectibles and sCollectibles entries.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "type": "section",
+          "text": "Aid"
+        },
+        {
+          "id": "bMedicine:Main",
+          "text": "Stimpaks and medicine",
+          "help": "Health red for Stimpaks, RadAway and other recognized remedies.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bFood:Main",
+          "text": "Food and drinks",
+          "help": "Health red for food, water and drinks.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bDrugs:Main",
+          "text": "Drugs and chems",
+          "help": "Deep crimson for chems such as Jet and Psycho.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "type": "section",
+          "text": "Legendary rolls"
+        },
+        {
+          "id": "iSeraphPercent:Main",
+          "text": "Seraph bonus (%)",
+          "help": "Pink at this percentage above base weapon damage or armor protection.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
-            "min": 10,
-            "max": 2000,
-            "step": 10
+            "min": 1,
+            "max": 199,
+            "step": 1
+          }
+        },
+        {
+          "id": "iPearlPercent:Main",
+          "text": "Pearlescent bonus (%)",
+          "help": "Bright cyan at this bonus. Always at least one percentage point above Seraph.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 2,
+            "max": 200,
+            "step": 1
           }
         },
         {

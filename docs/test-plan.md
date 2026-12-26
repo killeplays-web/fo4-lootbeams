@@ -10,6 +10,13 @@ Use a separate save on Fallout 4 AE 1.11.240.
 - Equip a different weapon and give the actor a quest-bound and a normal spare of the same base weapon. With a known hand weapon, only the quest-bound stack should remain. Verify each returned world reference represents one selected stack, and that inventory count decreases exactly once by that stack's count.
 
 
+## Loot filters
+
+- Toggle each category with loose pickups in view. Check Detour's catalog, Everyday Chef, Nuka-Boy bobbleheads, a recipe and a holo game. Ordinary notes, burnt magazines and loose weapon mods should stay dark.
+- Check Stimpaks and food share health red while Jet gets deep crimson. Try a plugin-relative sCollectibles entry and then blacklist it.
+- With Armor enabled, compare legendary items just below and at each threshold. Verify a normal upgrade alone never qualifies. Check pink and tall cyan remain in Legendary only, and collectibles have the same cyan with a shorter beam.
+- Switch palettes, enable Loot Shine, reload and pick up the items. Check for duplicate sound or lights, especially on promoted gear.
+
 ## Experimental Loot Midgets
 - Keep the MCM switch off by default; test with a separate save.
 - Enable debug logging. Before entering a fresh area, set a single category to 100%. Approach two containers, save and reload without looting. No actor or burst should appear. Check that the stored winners survive.

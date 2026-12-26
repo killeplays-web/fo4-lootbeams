@@ -9,7 +9,11 @@
 #include <utility>
 
 namespace lootbeams {
-enum class Tier : unsigned { common, uncommon, rare, epic, legendary, special };
+enum class Tier : unsigned { common, uncommon, rare, epic, legendary, special,
+                             seraph, pearlescent, collectible, health, drug };
+inline constexpr bool legendaryTier(Tier t) {
+    return t == Tier::legendary || t == Tier::seraph || t == Tier::pearlescent;
+}
 struct Color {
     float r, g, b;
 };
@@ -18,12 +22,18 @@ struct Style {
     float height, width, halo, lightRadius, lightStrength;
 };
 // Original tuning, in FO4 game units; not measured BL2 assets.
-inline constexpr std::array<Style, 6> styles{{{{.92f, .94f, 1.f}, 140, 2.5f, 8, 65, .25f},
+inline constexpr std::array<Style, 11> styles{{{{.92f, .94f, 1.f}, 140, 2.5f, 8, 65, .25f},
                                               {{.20f, 1.f, .20f}, 150, 2.6f, 9, 80, .35f},
                                               {{.18f, .45f, 1.f}, 160, 2.7f, 10, 95, .45f},
                                               {{.67f, .24f, 1.f}, 170, 2.8f, 11, 110, .55f},
                                               {{1.f, .49f, .08f}, 180, 3.0f, 12, 125, .70f},
-                                              {{.18f, 1.f, .86f}, 180, 3.0f, 12, 140, .80f}}};
+                                              {{.18f, 1.f, .86f}, 180, 3.0f, 12, 140, .80f},
+                                              {{1.f, 154.f/255, 184.f/255}, 190, 3.1f, 13, 140, .76f},
+                                              {{0.f, 1.f, 1.f}, 205, 3.2f, 14, 150, .82f},
+                                              {{0.f, 1.f, 1.f}, 160, 2.7f, 10, 95, .45f},
+                                              {{207.f/255, 71.f/255, 71.f/255}, 135, 2.5f, 8, 75, .38f},
+                                              {{164.f/255, 16.f/255, 40.f/255}, 135, 2.5f, 8, 75, .42f}}};
+static_assert(styles.size() == static_cast<unsigned>(Tier::drug) + 1);
 inline float unit(float x) {
     return std::isfinite(x) ? std::clamp(x, 0.f, 1.f) : 0.f;
 }
@@ -131,7 +141,12 @@ struct Priority {
 };
 inline Priority priority(const Candidate& item, float maxDistance, bool light) {
     const float proximity = 1.f - item.distance / maxDistance;
-    const float rarity = static_cast<unsigned>(item.tier) / 5.f;
+    // Model indices for fixed-color pickups are independent of rarity.
+    const float rarity = item.tier == Tier::collectible ? .60f
+                         : item.tier == Tier::health || item.tier == Tier::drug ? .20f
+                         : item.tier == Tier::seraph ? .90f
+                         : item.tier == Tier::pearlescent ? 1.f
+                         : static_cast<unsigned>(item.tier) / 5.f;
     if (!light) {
         return {.90f * proximity + .10f * rarity, item.key};
     }

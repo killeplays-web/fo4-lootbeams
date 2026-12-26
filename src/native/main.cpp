@@ -13,6 +13,11 @@
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "lootbeams/loot.hpp"
+#include "lootbeams/items.hpp"
+#include <unordered_map>
+#include <RE/A/AlchemyItem.h>
+#include <RE/B/BGSNote.h>
+#include <RE/T/TESObjectBOOK.h>
 #include "lootbeams/loot_midget.hpp"
 #include "death_drop.hpp"
 #include "visual.hpp"
@@ -173,7 +178,7 @@ void scan(Clock::time_point now) {
         Key key = handle.get_handle();
         auto event = fresh.find(key);
         auto dropped = event == fresh.end() ? now - 10s : event->second;
-        if (rating->tier == Tier::legendary && options.sound && !options.shine && event != fresh.end() &&
+        if (legendaryTier(rating->tier) && options.sound && !options.shine && event != fresh.end() &&
             now - dropped < 1s && sounded.insert(key).second) {
             soundDrop(obj, p);
         }
@@ -344,6 +349,8 @@ void message(F4SE::MessagingInterface::Message* m) {
         resetTracking();
         deathdrop::begin(currentSettings);
         lootmidget::begin(currentSettings);
+        ruleLegendaryMods.clear();
+        lootmidget::refreshLegendaryMods();
         active = true;
         break;
     default:

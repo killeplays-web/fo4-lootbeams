@@ -37,7 +37,23 @@ inline Rating byValue(unsigned value, bool legendary) {
                                 : Tier::common;
     return {tier, unit(value / 1000.f), .25f};
 }
+struct RollThresholds {
+    unsigned seraph = 25, pearl = 50;
+    Rating promote(Rating rating, float base, float current) const {
+        if (rating.tier != Tier::legendary || !std::isfinite(base) || !std::isfinite(current) ||
+            base <= 0 || current <= base) {
+            return rating;
+        }
+        const double gain = (double(current) - base) * 100;
+        if (gain >= double(base) * std::max(seraph + 1, pearl)) {
+            rating.tier = Tier::pearlescent;
+        } else if (gain >= double(base) * seraph) {
+            rating.tier = Tier::seraph;
+        }
+        return rating;
+    }
+};
 inline bool allowed(Tier tier, unsigned minimum, bool onlyLegendary) {
-    return static_cast<unsigned>(tier) >= minimum && (!onlyLegendary || tier == Tier::legendary);
+    return static_cast<unsigned>(tier) >= minimum && (!onlyLegendary || legendaryTier(tier));
 }
 } // namespace lootbeams::loot
