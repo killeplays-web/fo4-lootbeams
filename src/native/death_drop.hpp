@@ -206,8 +206,9 @@ inline void rememberEquipped(RE::Actor& actor, DeathGuard& guard, bool alive = f
             if (alive && primary && !guard.hand) guard.hand = LiveHand{id, readStacks(item)};
             guard.remember(id, primary);
             if (primary && guard.hand && !guard.conflict) {
-                auto prior = findStack(guard.hand->before, identity(item, index, stack->extra.get()));
-                if (!prior || !prior->equipped) guard.conflict = true;
+                if (!hasEquipped(guard.hand->before, identity(item, index, stack->extra.get()))) {
+                    guard.conflict = true;
+                }
             }
         }
     }
@@ -265,7 +266,7 @@ struct StackChoice {
     RE::TESBoundObject* base;
     std::uint32_t index;
     std::uint32_t count;
-    Identity key;
+    Stack stack;
     bool planned;
 };
 inline unsigned excludedDropLogs = 0;
@@ -300,8 +301,9 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
             }
             if (!count || count > 32767) continue;
             if (weaponfilter::eligible(*weapon, stack->extra.get(), true)) {
-                auto key = planned ? stacks[index].key : identity(item, index, stack->extra.get());
-                return StackChoice{base, index, count, std::move(key), planned};
+                auto chosen = planned ? stacks[index]
+                                      : Stack{identity(item, index, stack->extra.get()), count, false};
+                return StackChoice{base, index, count, std::move(chosen), planned};
             }
             if (excludedDropLogs++ < 60) {
                 REX::INFO("Death drop filtered {:08X} on actor {:08X}: non-loot or non-droppable weapon",
@@ -377,18 +379,18 @@ inline void drop(RE::Actor& actor, DeathGuard guard) {
         }
         auto world = result.get();
         if (!world || world->GetObjectReference() != c->base ||
-            attachments(world->extraList.get()) != c->key.mods) {
+            attachments(world->extraList.get()) != c->stack.key.mods) {
             REX::WARN("Drop {:08X}: base or OMOD preservation unconfirmed, stopping without retry",
                       c->base->GetFormID());
             break;
         }
-        if (c->planned && (!plan->consume(c->key, c->count) ||
+        if (c->planned && (!plan->consume(c->stack, c->count) ||
                            !plan->matches(currentStacks(actor, c->base->GetFormID())))) {
             REX::WARN("Death drop stopped: unexpected remaining stacks for {:08X}", c->base->GetFormID());
             break;
         }
         REX::INFO("Drop {:08X}: base and {} active OMODs match inventory stack",
-                  c->base->GetFormID(), c->key.mods.size());
+                  c->base->GetFormID(), c->stack.key.mods.size());
         ++dropped;
         if (droppedHandles.size() < 128) {
             droppedHandles.push_back(result);
