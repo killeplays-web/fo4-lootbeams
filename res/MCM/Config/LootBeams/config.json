@@ -279,16 +279,64 @@
         {
           "id": "bLootMidgets:LootMidget",
           "text": "Enable Loot Midgets",
-          "help": "Allow hostile Raider, Gunner, Brotherhood, Synth, Super Mutant, Ghoul and supported DLC humanoid groups to produce a Legendary Loot Midget. Disabled by default.",
+          "help": "Opening or looting a container for the first time can spawn a hostile Legendary Loot Midget on your position. Disabled by default.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
         },
         {
-          "id": "iLootMidgetChance:LootMidget",
-          "text": "Spawn chance (%)",
-          "help": "Chance per eligible enemy in a nearby hostile group. Set to 0 to disable spawning without removing existing midgets.",
+          "id": "iChanceDresser:LootMidget",
+          "text": "Dressers, desks and cabinets (%)",
+          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceAmmo:LootMidget",
+          "text": "Ammo boxes (%)",
+          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceTrash:LootMidget",
+          "text": "Trash cans and dumpsters (%)",
+          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceMailbox:LootMidget",
+          "text": "Mailboxes (%)",
+          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceOther:LootMidget",
+          "text": "Other containers (%)",
+          "help": "Chance of a Loot Midget the first time you open or loot one. 0 turns this source off.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",

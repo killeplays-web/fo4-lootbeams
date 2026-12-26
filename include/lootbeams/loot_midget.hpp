@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <string>
+#include <string_view>
 namespace lootbeams::midget {
 inline constexpr std::array<unsigned, 3> dropCounts{2, 3, 3};  // legendary, epic, rare
 // Per mod slot: chance of a random mod, and how many candidates compete (best value wins).
@@ -39,12 +41,19 @@ constexpr DifficultyMultipliers difficultyMultipliers(int difficulty) {
 constexpr bool shouldResize(unsigned current, unsigned requested) {
     return requested >= 20 && requested < 100 && current != requested;
 }
-// Deterministic 0-99 bucket from the actor's reference ID (splitmix64 mix).
-constexpr bool spawnRoll(std::uint32_t refID, unsigned chance) {
-    std::uint64_t x = refID + 0x9E3779B97F4A7C15ull;
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-    x ^= x >> 31;
-    return x % 100 < chance;
+// Loot container categories, matched on the model path so game language does not matter.
+enum class Source : unsigned { dresser, ammo, trash, mailbox, other };
+inline constexpr unsigned sourceCount = 5;
+inline Source sourceFor(std::string_view modelPath) {
+    std::string path(modelPath);
+    for (auto& c : path) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    const auto has = [&](const char* word) { return path.find(word) != std::string::npos; };
+    if (has("mailbox") || has("postbox")) return Source::mailbox;
+    if (has("trash") || has("garbage") || has("dumpster") || has("wastebasket")) return Source::trash;
+    if (has("ammo")) return Source::ammo;
+    if (has("dresser") || has("cabinet") || has("desk") || has("wardrobe")) return Source::dresser;
+    return Source::other;
 }
 }  // namespace lootbeams::midget

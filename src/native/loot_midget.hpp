@@ -9,6 +9,8 @@
 #include "native_launch.hpp"
 #include <algorithm>
 #include <array>
+#include <map>
+#include <mutex>
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -31,23 +33,27 @@ inline constexpr std::string_view namePrefix = "Legendary Loot Midget";
 inline std::atomic_bool session{false};
 inline std::atomic_uint64_t epoch{0};
 inline bool enabled = false;
-inline unsigned spawnChance = 5;
+inline std::array<unsigned, lootbeams::midget::sourceCount> chances{5, 5, 5, 5, 5};
 inline unsigned sizePercent = 50;
 inline bool debug = false;
-inline Clock::time_point nextScan{}, nextReport{};
-struct Candidate {
+inline Clock::time_point nextRegister{}, lastSpawnTick{};
+struct Spawn {
     RE::ObjectRefHandle handle;
-    RE::NiPoint3 position;
-    std::string archetype;
+    std::string label;
+    Clock::time_point expires;
+    Clock::time_point since{};
+    std::uintptr_t root = 0;
 };
-struct Observation {
-    std::uint32_t handle;
-    std::uintptr_t root;
-    std::uintptr_t controller;
-    Clock::time_point since;
+inline std::vector<Spawn> spawns;
+struct SpawnBase {
+    RE::TESNPC* npc;
+    std::string label;
 };
-inline std::unordered_map<RE::TESFormID, Observation> observed;
-inline std::unordered_set<RE::TESFormID> converted;
+// Grouped by faction, so a faction with many records is not picked more often.
+inline std::vector<std::vector<SpawnBase>> spawnGroups;
+// Containers already used. Saved in the F4SE co-save, so clear() leaves it alone.
+inline std::mutex openedMutex;
+inline std::unordered_set<RE::TESFormID> opened;
 struct PendingDeath {
     RE::ObjectRefHandle handle;
     Clock::time_point due;
@@ -114,30 +120,48 @@ inline constexpr std::array<KnownFaction, 10> knownFactions{{
     {0x004385, "DLCRobot.esm", "Rust Devil"},
     {0x02FB84, "DLCCoast.esm", "Children of Atom"},
 }};
-inline std::optional<std::string> archetype(RE::Actor& actor) {
-    auto npc = actor.GetNPC();
-    auto data = RE::TESDataHandler::GetSingleton();
-    if (!npc || !data || npc->IsUnique()) {
-        return {};
-    }
-    // Factions can include turrets, robots, vehicles and power armor.
-    if (!actor.race) return {};
-    const auto race = actor.race->GetFormID();
-    auto editor = actor.race->formEditorID.c_str();
+// Empty string: a humanoid that needs a faction match. No value: never used.
+inline std::optional<std::string> raceLabel(RE::TESRace* form) {
+    if (!form) return {};
+    const auto race = form->GetFormID();
+    auto editor = form->formEditorID.c_str();
     std::string id(editor ? editor : "");
     std::transform(id.begin(), id.end(), id.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (id.find("behemoth") != std::string::npos || id.find("child") != std::string::npos ||
-        id.find("powerarmor") != std::string::npos) return {};
+    if (id.find("behemoth") != std::string::npos || id.find("child") != std::string::npos) return {};
     if (race == 0x1A009 || id.find("supermutant") != std::string::npos) return "Super Mutant";
     if (race == 0x6B4EC || race == 0xA96BF || id.find("feralghoul") != std::string::npos) return "Feral Ghoul";
     if (race == 0x10BD65 || race == 0xE8D09 || id.find("synthgen") != std::string::npos) return "Synth";
     if (race != 0x13746 && id != "humanrace" && id != "ghoulrace") return {};
-    for (const auto& known : knownFactions) {
-        auto faction = data->LookupForm<RE::TESFaction>(known.id, known.plugin);
-        if (faction && actor.IsInFaction(faction)) return known.label;
+    return "";
+}
+inline void buildSpawnList() {
+    auto data = RE::TESDataHandler::GetSingleton();
+    if (!data || !spawnGroups.empty()) return;
+    std::map<std::string, std::vector<SpawnBase>> groups;
+    for (auto npc : data->GetFormArray<RE::TESNPC>()) {
+        if (!npc || npc->IsUnique() || npc->IsEssential() || npc->IsProtected()) continue;
+        const auto name = npc->GetFullName();
+        if (!name || !*name) continue;
+        auto label = raceLabel(npc->formRace);
+        if (!label) continue;
+        if (label->empty()) {
+            for (const auto& known : knownFactions) {
+                auto faction = data->LookupForm<RE::TESFaction>(known.id, known.plugin);
+                if (faction && std::any_of(npc->factions.begin(), npc->factions.end(), [&](const auto& entry) {
+                        return entry.faction == faction && entry.rank >= 0;
+                    })) {
+                    *label = known.label;
+                    break;
+                }
+            }
+        }
+        if (!label->empty()) groups[*label].push_back({npc, *label});
     }
-    return {};
+    for (auto& [label, bases] : groups) {
+        REX::INFO("Loot Midget spawn list: {} x{}", label, bases.size());
+        spawnGroups.push_back(std::move(bases));
+    }
 }
 // Skips creature skins and other non-playable or nameless utility armor.
 inline bool droppableArmor(RE::TESObjectARMO& armor) {
@@ -154,7 +178,7 @@ inline bool sharesSpace(const RE::TESObjectREFR& a, const RE::TESObjectREFR& b) 
 inline bool ready(RE::Actor& actor, RE::Actor& player) {
     if (&actor == &player || actor.IsDeleted() || actor.IsDisabled() || actor.IsDead(false) ||
         !sharesSpace(actor, player) || !actor.Get3D() || !actor.movementController ||
-        actor.knockState || actor.inSyncAnim || actor.inWrongProcessLevel || actor.IsSwimming() ||
+        RE::PowerArmor::ActorInPowerArmor(actor) || actor.knockState || actor.inSyncAnim || actor.inWrongProcessLevel || actor.IsSwimming() ||
         actor.DoGetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return false;
     auto process = actor.currentProcess;
     return process && process->high && process->middleHigh && process->middleHigh->charController;
@@ -179,7 +203,6 @@ inline void apply(RE::Actor& actor, const std::string& label, RE::PlayerCharacte
     }
     const auto display = std::string(namePrefix) + " - " + label;
     actor.extraList->SetOverrideName(display.c_str());
-    converted.insert(actor.GetFormID());
     if (!namedMidget(actor)) {
         REX::WARN("Loot Midget {:08X}: name override unconfirmed, skipping physical changes", actor.GetFormID());
         return;
@@ -595,81 +618,189 @@ inline void queueDeath(RE::ObjectRefHandle handle) {
     auto now = Clock::now();
     pendingDeaths.emplace(key, PendingDeath{handle, now + 750ms, now + 10s});
 }
-inline float distance(const RE::NiPoint3& a, const RE::NiPoint3& b) {
-    return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-}
-inline void scanGroup(RE::PlayerCharacter& player, Clock::time_point now) {
+// Keeps voice pitch and tracking for midgets already in a loaded save.
+inline void registerMidgets() {
     auto processes = RE::ProcessLists::GetSingleton();
     if (!processes) return;
-    std::vector<Candidate> group;
-    std::unordered_map<RE::TESFormID, Observation> current;
-    unsigned hostile = 0, stable = 0, grouped = 0;
-    // Snapshot actors before making changes that could affect the process list.
     for (auto handle : processes->highActorHandles) {
         auto actor = handle.get();
-        if (!actor || !ready(*actor, player)) continue;
-        const auto pos = actor->GetPosition();
-        if (distance(pos, player.GetPosition()) > 3800.f || !actor->GetHostileToActor(&player)) continue;
-        ++hostile;
-        auto label = archetype(*actor);
-        if (!label) continue;
-        const auto id = actor->GetFormID();
-        auto h = actor->GetHandle();
-        if (!h || current.contains(id)) continue;
-        Observation obs{h.get_handle(), reinterpret_cast<std::uintptr_t>(actor->Get3D()),
-                        reinterpret_cast<std::uintptr_t>(actor->currentProcess->middleHigh->charController.get()), now};
-        auto previous = observed.find(id);
-        if (previous != observed.end() && previous->second.handle == obs.handle &&
-            previous->second.root == obs.root && previous->second.controller == obs.controller) {
-            obs.since = previous->second.since;
+        if (actor && !actor->IsDead(false) && namedMidget(*actor)) {
+            midgetHandles.try_emplace(actor->GetFormID(), actor->GetHandle());
         }
-        current.emplace(id, obs);
-        if (namedMidget(*actor)) midgetHandles.insert_or_assign(id, h);
-        group.push_back({h, pos, std::move(*label)});
     }
-    observed.swap(current);
-    for (const auto& candidate : group) {
-        auto ref = candidate.handle.get();
+}
+inline void spawnAtPlayer(RE::PlayerCharacter& player) {
+    auto data = RE::TESDataHandler::GetSingleton();
+    auto cell = player.GetParentCell();
+    if (!data || !cell || spawnGroups.empty()) {
+        REX::WARN("Loot Midget: nothing to spawn");
+        return;
+    }
+    auto& group = spawnGroups[randomIndex(static_cast<unsigned>(spawnGroups.size()))];
+    auto& base = group[randomIndex(static_cast<unsigned>(group.size()))];
+    // The player's position is the one spot known to be inside the level.
+    RE::NEW_REFR_DATA request;
+    request.location = player.GetPosition();
+    request.object = base.npc;
+    request.interior = cell->IsInterior() ? cell : nullptr;
+    request.world = cell->IsInterior() ? nullptr : cell->worldSpace;
+    auto handle = data->CreateReferenceAtLocation(request);
+    if (!handle) {
+        REX::WARN("Loot Midget: spawn of {:08X} failed", base.npc->GetFormID());
+        return;
+    }
+    REX::INFO("Loot Midget: spawned {} from base {:08X}", base.label, base.npc->GetFormID());
+    spawns.push_back({handle, base.label, Clock::now() + 15s});
+}
+inline void onContainer(RE::TESFormID id) {
+    if (!session || !enabled) return;
+    auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
+    // FF-prefixed references are runtime objects, such as player-built storage.
+    if (!ref || id >= 0xFF000000) return;
+    auto base = ref->GetObjectReference();
+    auto container = base ? base->As<RE::TESObjectCONT>() : nullptr;
+    auto player = RE::PlayerCharacter::GetSingleton();
+    if (!container || !player) return;
+    // A locked container counts once it has been unlocked.
+    if (auto lock = ref->GetLock();
+        lock && (lock->flags & static_cast<std::uint8_t>(RE::REFR_LOCK::Flags::kLocked))) return;
+    const auto model = container->GetModel();
+    const auto source = static_cast<unsigned>(lootbeams::midget::sourceFor(model ? model : ""));
+    const auto chance = chances[source];
+    if (!chance) return;
+    {
+        std::lock_guard lock(openedMutex);
+        if (!opened.insert(id).second) return;
+    }
+    const bool chosen = roll(chance);
+    if (debug) {
+        REX::INFO("Loot Midget container {:08X}: model {}, source {}, chance {}%, {}", id,
+                  model ? model : "", source, chance, chosen ? "spawn" : "no spawn");
+    }
+    if (chosen) spawnAtPlayer(*player);
+}
+inline void tickSpawns(RE::PlayerCharacter& player, Clock::time_point now) {
+    // Menus pause this tick; do not count that time against a pending spawn.
+    const bool paused = lastSpawnTick != Clock::time_point{} && now - lastSpawnTick > 2s;
+    lastSpawnTick = now;
+    for (auto it = spawns.begin(); it != spawns.end();) {
+        if (paused) {
+            it->expires = now + 15s;
+            it->root = 0;
+        }
+        auto ref = it->handle.get();
         auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-        if (!actor || distance(candidate.position, player.GetPosition()) > 2400.f) continue;
-        const auto id = actor->GetFormID();
-        const auto it = observed.find(id);
-        if (it == observed.end() || now - it->second.since < 1500ms) continue;
-        ++stable;
-        if (converted.contains(id) || midgetHandles.contains(id) || namedMidget(*actor)) continue;
-        const bool paired = std::any_of(group.begin(), group.end(), [&](const Candidate& other) {
-            return &candidate != &other &&
-                   distance(candidate.position, other.position) <= 1400.f;
-        });
-        if (!paired) continue;
-        ++grouped;
-        if (!lootbeams::midget::spawnRoll(id, spawnChance) || !ready(*actor, player) ||
-            !actor->GetHostileToActor(&player)) continue;
-        apply(*actor, candidate.archetype, player);
+        if (!actor || actor->IsDeleted() || actor->IsDead(false) || now >= it->expires) {
+            REX::INFO("Loot Midget: a spawn was left unconverted");
+            it = spawns.erase(it);
+            continue;
+        }
+        if (!ready(*actor, player)) {
+            it->root = 0;
+            ++it;
+            continue;
+        }
+        const auto root = reinterpret_cast<std::uintptr_t>(actor->Get3D());
+        if (it->root != root) {
+            it->root = root;
+            it->since = now;
+        }
+        if (now - it->since < 1500ms) {
+            ++it;
+            continue;
+        }
+        if (actor->GetHostileToActor(&player)) {
+            apply(*actor, it->label, player);
+        } else {
+            REX::INFO("Loot Midget {:08X}: spawn is not hostile, removing it", actor->GetFormID());
+            actor->Disable();
+            actor->SetDelete(true);
+        }
+        it = spawns.erase(it);
     }
-    if (debug && now >= nextReport) {
-        REX::INFO("Loot Midget scan: {} ready hostiles, {} eligible, {} stable in range, {} grouped candidates, {}%",
-                  hostile, group.size(), stable, grouped, spawnChance);
-        nextReport = now + 5s;
+}
+class ActivateSink final : public RE::BSTEventSink<RE::TESActivateEvent>,
+                           public RE::BSTEventSink<RE::TESContainerChangedEvent> {
+    // Events only copy IDs; forms are resolved on the F4SE task thread.
+    static void queue(RE::TESFormID id) {
+        if (!session || !id) return;
+        const auto e = epoch.load();
+        if (auto tasks = F4SE::GetTaskInterface()) {
+            tasks->AddTask([id, e]() {
+                if (session && epoch.load() == e) onContainer(id);
+            });
+        }
+    }
+
+  public:
+    RE::BSEventNotifyControl ProcessEvent(const RE::TESActivateEvent& event,
+                                          RE::BSTEventSource<RE::TESActivateEvent>*) override {
+        if (event.objectActivated && event.actionRef && event.actionRef->GetFormID() == 0x14) {
+            queue(event.objectActivated->GetFormID());
+        }
+        return RE::BSEventNotifyControl::kContinue;
+    }
+    // Quick loot takes items without activating the container.
+    RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent& event,
+                                          RE::BSTEventSource<RE::TESContainerChangedEvent>*) override {
+        if (event.newContainerFormID == 0x14 && event.oldContainerFormID) queue(event.oldContainerFormID);
+        return RE::BSEventNotifyControl::kContinue;
+    }
+};
+inline ActivateSink activateSink;
+inline constexpr std::uint32_t openedRecord = 'OPEN';
+inline void saveOpened(const F4SE::SerializationInterface* io) {
+    std::lock_guard lock(openedMutex);
+    if (!io->OpenRecord(openedRecord, 1)) return;
+    for (auto id : opened) io->WriteRecordData(id);
+}
+inline void loadOpened(const F4SE::SerializationInterface* io) {
+    std::lock_guard lock(openedMutex);
+    opened.clear();
+    std::uint32_t type = 0, version = 0, length = 0;
+    while (io->GetNextRecordInfo(type, version, length)) {
+        if (type != openedRecord || version != 1) continue;
+        for (std::uint32_t i = 0; i < length / sizeof(std::uint32_t); ++i) {
+            std::uint32_t id = 0;
+            if (io->ReadRecordData(id) != sizeof(id)) break;
+            if (auto resolved = io->ResolveFormID(id)) opened.insert(*resolved);
+        }
+    }
+}
+inline void revertOpened(const F4SE::SerializationInterface*) {
+    std::lock_guard lock(openedMutex);
+    opened.clear();
+}
+inline void registerSerialization() {
+    if (auto io = F4SE::GetSerializationInterface()) {
+        io->SetUniqueID('LBMG');
+        io->SetSaveCallback(saveOpened);
+        io->SetLoadCallback(loadOpened);
+        io->SetRevertCallback(revertOpened);
+    } else {
+        REX::WARN("Loot Midget: no serialization, used containers will not persist");
     }
 }
 inline void loadConfig(const settings::Values& values) {
     enabled = settings::number(values, "lootmidget:bLootMidgets", 0, 0, 1) != 0;
-    spawnChance = static_cast<unsigned>(settings::number(values, "lootmidget:iLootMidgetChance", 5, 0, 100));
+    constexpr std::array<const char*, lootbeams::midget::sourceCount> keys{
+        "lootmidget:iChanceDresser", "lootmidget:iChanceAmmo", "lootmidget:iChanceTrash",
+        "lootmidget:iChanceMailbox", "lootmidget:iChanceOther"};
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        chances[i] = static_cast<unsigned>(settings::number(values, keys[i], 5, 0, 100));
+    }
     sizePercent = static_cast<unsigned>(settings::number(values, "lootmidget:iLootMidgetSize", 50, 20, 100));
     debug = settings::number(values, "main:bDebugLog", 0, 0, 1) != 0;
-    observed.clear();
-    nextScan = nextReport = {};
-    REX::INFO("Loot Midgets: {}, spawn chance {}%, size {}%", enabled ? "enabled" : "disabled",
-              spawnChance, sizePercent);
+    REX::INFO("Loot Midgets: {}, chances {}/{}/{}/{}/{}%, size {}%", enabled ? "enabled" : "disabled",
+              chances[0], chances[1], chances[2], chances[3], chances[4], sizePercent);
 }
 inline void clear() {
     session = false;
     ++epoch;
-    observed.clear();
+    spawns.clear();
+    lastSpawnTick = nextRegister = {};
     pendingDeaths.clear();
     processedDeaths.clear();
-    converted.clear();
     launches.clear();
     blessings.clear();
     midgetHandles.clear();
@@ -679,16 +810,19 @@ inline void begin(const settings::Values& values) {
     clear();
     loadConfig(values);
     buildCatalog();
+    buildSpawnList();
     session = true;
 }
 inline void tick() {
     if (!session) return;
     auto now = Clock::now();
     auto player = RE::PlayerCharacter::GetSingleton();
-    if (enabled && player && now >= nextScan) {
-        if (now > nextScan + 2s) observed.clear();
-        nextScan = now + 750ms;
-        scanGroup(*player, now);
+    if (player) {
+        if (now >= nextRegister) {
+            nextRegister = now + 2s;
+            registerMidgets();
+        }
+        tickSpawns(*player, now);
     }
     for (auto it = pendingDeaths.begin(); it != pendingDeaths.end();) {
         if (now >= it->second.expires) {
@@ -816,6 +950,15 @@ inline void registerSink() {
     if (auto source = RE::TESDeathEvent::GetEventSource()) {
         source->RegisterSink(&deathSink);
         registered = true;
+    }
+    static bool activation = false, containers = false;
+    if (auto source = RE::TESActivateEvent::GetEventSource(); source && !activation) {
+        source->RegisterSink(&activateSink);
+        activation = true;
+    }
+    if (auto source = RE::TESContainerChangedEvent::GetEventSource(); source && !containers) {
+        source->RegisterSink(&activateSink);
+        containers = true;
     }
 }
 }  // namespace lootmidget

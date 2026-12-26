@@ -3,6 +3,10 @@
 #include <RE/M/MiddleHighProcessData.h>
 #include <RE/P/ProcessLists.h>
 #include <RE/S/SIT_SLEEP_STATE.h>
+#include <RE/N/NEW_REFR_DATA.h>
+#include <RE/P/PowerArmor.h>
+#include <RE/R/REFR_LOCK.h>
+#include <RE/T/TESActivateEvent.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "lootbeams/loot.hpp"
@@ -353,6 +357,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se) {
     if (!messaging->RegisterListener(message)) {
         return false;
     }
+    lootmidget::registerSerialization();
     if (settings::number(settings::read(), "main:bLatePlacedSync", 1, 0, 1)) {
         visual::installLatePlacedHook();
     } else {
