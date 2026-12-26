@@ -164,7 +164,7 @@ void updateLights(std::span<Sample> samples, const FrameIndex& index, Camera& ca
         }
         auto i = index.find(slot.key);
         if (!enabledLights || !i || samples[*i].distance >= limit ||
-            (shineCompat && samples[*i].tier == Tier::legendary)) {
+            (shineCompat && legendaryTier(samples[*i].tier))) {
             off(slot);
         } else {
             samples[*i].light = &slot;
@@ -176,7 +176,7 @@ void updateLights(std::span<Sample> samples, const FrameIndex& index, Camera& ca
     LightPlan plan;
     for (unsigned i = 0; i < samples.size(); ++i) {
         auto& s = samples[i];
-        if (s.distance >= limit || (shineCompat && s.tier == Tier::legendary)) {
+        if (s.distance >= limit || (shineCompat && legendaryTier(s.tier))) {
             continue;
         }
         plan.add({s.key, s.tier, s.distance, s.light != nullptr, camera.PointInFrustum(s.point, 48.f)}, i,

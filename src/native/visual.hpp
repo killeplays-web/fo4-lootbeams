@@ -115,7 +115,10 @@ inline constexpr std::array<std::array<Color, 5>, 3> accessibleColors{
 inline Color rarityColor(unsigned tier) {
     return palette && tier < 5 ? accessibleColors[palette - 1][tier] : styles[tier].color;
 }
+// Physical models 6..20 are reserved for the three legacy palettes.
+inline constexpr unsigned modelCount = styles.size() + 15;
 inline unsigned modelIndex(unsigned tier) {
+    if (tier >= 6) return tier + 15;
     return palette && tier < 5 ? 6 + (palette - 1) * 5 + tier : tier;
 }
 inline void loadConfig(const settings::Values& values) {
@@ -154,10 +157,10 @@ inline void loadConfig(const settings::Values& values) {
     REX::INFO("Settings: height {}, width {}, palette {}, core {}, glow {}, placed {}, follow {}", heightPct,
               widthPct, palette, corePct, glowPct, placedBackend, follow3D);
 }
-inline std::array<RE::NiPointer<RE::NiNode>, 6> models;
+inline std::array<RE::NiPointer<RE::NiNode>, modelCount> models;
 inline unsigned attachLogs = 0, failureLogs = 0, lightLogs = 0;
 
-inline std::array<bool, 6> tried{};
+inline std::array<bool, modelCount> tried{};
 inline RE::NiNode* model(unsigned tier) {
     if (tier >= models.size()) {
         return nullptr;
@@ -323,7 +326,7 @@ struct Placed {
     RE::ObjectRefHandle lateHandle{};
     Clock::time_point lateUntil{};
 };
-inline std::array<std::array<Placed, 8>, 21> placed;
+inline std::array<std::array<Placed, 8>, modelCount> placed;
 inline unsigned placedLogs = 0;
 inline std::array<Placed*, 40> renderList{};
 inline unsigned renderCount = 0;
@@ -369,7 +372,8 @@ inline void initPlaced() {
     }
     unsigned count = 0;
     for (unsigned tier = 0; tier < placed.size(); ++tier) {
-        auto base = data->LookupForm(tier < 6 ? 0x809 + tier : 0x840 + tier - 6, "LootBeams.esp");
+        auto base = data->LookupForm(tier < 6 ? 0x809 + tier :
+                                     tier < 21 ? 0x840 + tier - 6 : 0x9A0 + tier - 21, "LootBeams.esp");
         for (unsigned i = 0; i < placed[tier].size(); ++i) {
             auto ref = data->LookupForm<RE::TESObjectREFR>(
                 tier < 6 ? 0x810 + tier * 8 + i : 0x850 + (tier - 6) * 8 + i, "LootBeams.esp");
@@ -379,7 +383,7 @@ inline void initPlaced() {
             }
         }
     }
-    REX::INFO("Native beam pool: {} / 168 references (requires updated ESP)", count);
+    REX::INFO("Native beam pool: {} / 208 references (requires updated ESP)", count);
 }
 inline void styleBeam(RE::NiAVObject* root, unsigned tier, float phase, lod::Level level, bool dirty,
                       bool materialDirty, float glowScale) {
@@ -779,7 +783,7 @@ inline bool place(Beam& b, RE::NiAVObject& root, RE::TESObjectREFR& item, RE::Ni
     }
     if (b.root.get() != &root || b.parent.get() != parent || !b.node || b.node->parent != parent) {
         detach(b);
-        b.node = clone(model(b.tier));
+        b.node = clone(model(modelIndex(b.tier)));
         if (!b.node) {
             if (failureLogs++ < 20) {
                 REX::WARN("Beam clone failed tier {}", b.tier);

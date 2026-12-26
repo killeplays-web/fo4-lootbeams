@@ -34,7 +34,18 @@ for palette in PALETTES:
         STYLES.append((c, h, w, halo))
 CORE_ALPHA = CORE_ALPHA + CORE_ALPHA[:5] * len(PALETTES)
 GLOW_ALPHA = GLOW_ALPHA + GLOW_ALPHA[:5] * len(PALETTES)
-assert len(STYLES) == 21
+# Seraph, pearlescent, objective, healing, chem. Preserve all original mesh indices.
+for rgb, h, w, halo in [
+    ("FF9AB8", 190, 3.1, 13),
+    ("00FFFF", 205, 3.2, 14),
+    ("00FFFF", 160, 2.7, 10),
+    ("CF4747", 135, 2.5, 8),
+    ("A41028", 135, 2.5, 8),
+]:
+    STYLES.append((tuple(v / 255 for v in bytes.fromhex(rgb)), h * 0.75, w * 0.90, halo))
+CORE_ALPHA += (0.46, 0.46, 0.46, 0.42, 0.46)
+GLOW_ALPHA += (0.08, 0.08, 0.08, 0.065, 0.08)
+assert len(STYLES) == len(CORE_ALPHA) == len(GLOW_ALPHA) == 26
 
 
 def write_dds(path, levels):
@@ -567,6 +578,8 @@ def texture(tier, name, w, h):
                 a = math.exp(-r * r * (8 if name == "Mote" else 4)) * max(0, 1 - r) ** 1.5
                 a *= 0.55 if name == "Mote" else 0.48
                 white = 0.18 * math.exp(-r * r * 15)
+            if tier == 25:
+                white *= 0.25  # Keep the chem spine dark red under additive lighting.
             rgb = tuple(round(255 * (c + (1 - c) * white)) for c in color)
             im.putpixel((x, y), (*rgb, round(255 * max(0, min(1, a)))))
     levels = []
@@ -581,7 +594,7 @@ def texture(tier, name, w, h):
     with open(path, "rb") as f:
         f.seek(128 + ((h * 3 // 4) * w + w // 2) * 4)
         b, g, r, alpha = f.read(4)
-    if name in ("Beam", "Column") and tier in (1, 2, 3, 4):
+    if name in ("Beam", "Column") and (tier in (1, 2, 3, 4) or tier >= 21):
         assert max(r, g, b) - min(r, g, b) > 50 and alpha > 80
     if name in ("Column", "Aura"):
         # Check actual top mip alpha values at the center, edge and tip.
@@ -670,6 +683,11 @@ def main():
         check_nif(data)
         with open(os.path.join(NIF_OUT, f"PlacedTier{i}.nif"), "wb") as out:
             out.write(data)
+    for name in ("Beam", "Halo", "Mote", "Column", "Aura"):
+        with open(os.path.join(TEX_OUT, f"Tier22_{name}.dds"), "rb") as pearl, open(
+            os.path.join(TEX_OUT, f"Tier23_{name}.dds"), "rb"
+        ) as objective:
+            assert pearl.read() == objective.read()
     print(
         f"{len(STYLES) * 2} meshes, {len(STYLES) * 5} DDS textures and {len(STYLES) * 6 + 1} BGEMs generated and structurally checked"
     )

@@ -2,8 +2,22 @@
 
 Enable **Enemy weapon drops** in MCM or set `bDropEnemyWeapons=1` under `[DeathDrops]`. This experimental option changes inventories. Use a separate save.
 
-After a nearby hostile actor dies, the plugin waits one second for normal death handling. It asks the engine to drop eligible weapon stacks still on the body. Armor, ammo, and quest-protected weapons stay on the corpse. Existing corpses are skipped.
+Fallout 4 handles the equipped weapon. While the option is enabled, Loot Beams samples nearby living hostiles, up to 24 inventories per quarter second. Each observation expires after 1.5 seconds unless captured by a death event. The plugin also checks equipped weapons at both death notifications and again before processing the corpse one second later.
 
-The plugin checks the base item, inventory count, and active attachments. A mismatch stops processing that corpse. Custom names and scripted effects still need in-game verification.
+## Equipped stacks
 
-Set `iDropImpulse=0` to disable the toss while keeping drops enabled.
+For three identical rifles with one equipped, Loot Beams can drop two spares in either case.
+
+- If three remain, reserve one for Fallout 4 and drop two.
+- If two remain and the equipped flag cleared, the missing copy is already accounted for. Drop both remaining copies.
+- If two remain and one is still flagged equipped, keep it and drop one.
+
+Copies are counted per identity across stacks, so one stack of three and a split of one equipped plus two loose are handled the same way.
+
+Each stack is matched by base weapon, active attachments, unique ID when present and quest status. A different legendary or modded copy can drop independently. Quest stacks stay on the corpse. Changed attachments, ambiguous matches, an intervening weapon switch or a recorded inventory transfer of the same weapon prevent splitting. Without a fresh observation, the entire identified hand weapon base stays reserved. If the hand weapon is unknown, the plugin skips the corpse.
+
+## Engine checks
+
+On Fallout 4 AE 1.11.240 the ordinary world-drop path in Actor::DropObject (RVA 0xC797C0) builds a new removal request with an empty stack list. Enemy spares use the actor's virtual RemoveItem with the dropping reason, selected stack index and quantity. The underlying routine (RVA 0x500BA0) reads the index, limits the quantity to the selected stack and copies extra data for partial removals. The plugin re-reads stack indices after each drop and checks inventory counts, returned base form and active attachments. An uncertain result stops processing without retry or replacement. It never deletes nearby weapons.
+
+Look for `reserve one copy`, `one copy already removed`, `uncertain stacks` or `hand weapon unknown` in LootBeams.log. Set `iDropImpulse=0` to disable the toss while keeping drops enabled.

@@ -1,8 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <RE/Fallout.h>
+#include <RE/B/bhkPickData.h>
+#include <RE/C/COL_LAYER.h>
+#include "lootbeams/encounter.hpp"
+#include <RE/M/MiddleHighProcessData.h>
+#include <RE/P/ProcessLists.h>
+#include <RE/S/SIT_SLEEP_STATE.h>
+#include <RE/N/NEW_REFR_DATA.h>
+#include <RE/P/PowerArmor.h>
+#include <RE/R/REFR_LOCK.h>
+#include <RE/T/TESActivateEvent.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "lootbeams/loot.hpp"
+#include "lootbeams/items.hpp"
+#include <unordered_map>
+#include <RE/A/AlchemyItem.h>
+#include <RE/B/BGSNote.h>
+#include <RE/T/TESObjectBOOK.h>
+#include "lootbeams/loot_midget.hpp"
 #include "death_drop.hpp"
 #include "visual.hpp"
 #include <atomic>
@@ -73,6 +89,8 @@ Stats stats(const Data& d) {
             gun ? std::optional<float>(std::max(0, int(d.accuracyBonus))) : std::nullopt,
             d.speed > 0 ? std::optional<float>(d.speed) : std::nullopt};
 }
+// Effects listed in the game's legendary rules; filled by Loot Midgets.
+std::unordered_set<std::uint32_t> ruleLegendaryMods;
 bool legendary(const RE::ExtraDataList* extra) {
     if (!extra) {
         return false;
@@ -88,6 +106,9 @@ bool legendary(const RE::ExtraDataList* extra) {
         auto mod = RE::TESForm::GetFormByID<RE::BGSMod::Attachment::Mod>(entry.objectID);
         if (!mod) {
             continue;
+        }
+        if (ruleLegendaryMods.contains(entry.objectID)) {
+            return true;
         }
         auto slot = RE::BGSKeyword::GetTypedKeywordByIndex(RE::KeywordType::kAttachPoint,
                                                            mod->attachPoint.keywordIndex);
@@ -113,6 +134,7 @@ void calibrate() {
     REX::INFO("Calibrated {} weapon base forms", count);
 }
 #include "loot_options.inc"
+#include "loot_midget.hpp"
 void scan(std::chrono::steady_clock::time_point now);
 #include "tracking.inc"
 
@@ -156,7 +178,7 @@ void scan(Clock::time_point now) {
         Key key = handle.get_handle();
         auto event = fresh.find(key);
         auto dropped = event == fresh.end() ? now - 10s : event->second;
-        if (rating->tier == Tier::legendary && options.sound && !options.shine && event != fresh.end() &&
+        if (legendaryTier(rating->tier) && options.sound && !options.shine && event != fresh.end() &&
             now - dropped < 1s && sounded.insert(key).second) {
             soundDrop(obj, p);
         }
@@ -189,6 +211,7 @@ void applySettings(settings::Values values) {
     currentSettings = std::move(values);
     visual::loadConfig(currentSettings);
     options.load(currentSettings);
+    lootmidget::loadConfig(currentSettings);
     visual::shineCompat = options.shine;
 
     nextSelection = {};
@@ -221,11 +244,14 @@ void loop() {
             auto player = RE::PlayerCharacter::GetSingleton();
             if (!ui || !player || !player->GetParentCell() ||
                 ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))) {
+                lootmidget::burst::clear();
+                lootmidget::clearPlans();
                 visual::clear();
                 visual::weaponAnchors.clear();
                 resetTracking();
                 return;
             }
+            lootmidget::tickVoicePitch();
             if (ui->menuMode > 0) {
                 visual::lateSession.store(false, std::memory_order_release);
                 nextSelection = {};
@@ -240,11 +266,14 @@ void loop() {
                     deathdrop::loadConfig(currentSettings);
                 }
             }
+            lootmidget::frame(*player, dt);
             if (now - lastDrop >= 250ms) {
                 deathdrop::tick();
+                lootmidget::tick();
                 lastDrop = now;
             }
             deathdrop::tickLaunches();
+            lootmidget::tickLaunches();
             auto currentCell = player->GetParentCell()->GetFormID();
             if (currentCell != cellID) {
                 visual::lateSession.store(false);
@@ -294,6 +323,7 @@ void message(F4SE::MessagingInterface::Message* m) {
         calibrate();
         events.start();
         deathdrop::registerSink();
+        lootmidget::registerSink();
         visual::initLights();
         if (!started.exchange(true)) {
             std::thread(loop).detach();
@@ -305,6 +335,7 @@ void message(F4SE::MessagingInterface::Message* m) {
         visual::clear();
         visual::weaponAnchors.clear();
         deathdrop::clear();
+        lootmidget::clear();
         resetTracking();
         break;
     case F4SE::MessagingInterface::kPostLoadGame:
@@ -317,6 +348,9 @@ void message(F4SE::MessagingInterface::Message* m) {
         applySettings(settings::read());
         resetTracking();
         deathdrop::begin(currentSettings);
+        lootmidget::begin(currentSettings);
+        ruleLegendaryMods.clear();
+        lootmidget::refreshLegendaryMods();
         active = true;
         break;
     default:
@@ -336,6 +370,7 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se) {
     if (!messaging->RegisterListener(message)) {
         return false;
     }
+    lootmidget::registerSerialization();
     if (settings::number(settings::read(), "main:bLatePlacedSync", 1, 0, 1)) {
         visual::installLatePlacedHook();
     } else {

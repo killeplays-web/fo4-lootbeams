@@ -110,7 +110,7 @@
     {
       "id": "iMinimumRarity:Main",
       "text": "Minimum rarity",
-      "help": "Lowest displayed rarity.",
+      "help": "Minimum gear and ammo rarity. Collectibles and aid have their own switches.",
       "type": "stepper",
       "valueOptions": {
         "sourceType": "ModSettingInt",
@@ -254,7 +254,7 @@
         {
           "id": "bDropEnemyWeapons:DeathDrops",
           "text": "Enemy weapon drops (experimental)",
-          "help": "Move eligible weapons from defeated enemies into the world. Test on a separate save.",
+          "help": "Drop spare weapons. Fallout 4 handles the equipped weapon. If its identity is uncertain, the inventory stays intact.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
@@ -271,6 +271,109 @@
             "max": 20,
             "step": 1
           }
+        },
+        {
+          "type": "section",
+          "text": "Loot Midgets (experimental)"
+        },
+        {
+          "id": "bLootMidgets:LootMidget",
+          "text": "Enable Loot Midgets",
+          "help": "Prepare encounters nearby. Opening a container or taking an item can reveal a Loot Midget beside it. Sources roll again when reset.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iChanceDresser:LootMidget",
+          "text": "Dressers, desks and cabinets (%)",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceAmmo:LootMidget",
+          "text": "Ammo boxes (%)",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceTrash:LootMidget",
+          "text": "Trash cans and dumpsters (%)",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceMailbox:LootMidget",
+          "text": "Mailboxes (%)",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceOther:LootMidget",
+          "text": "Other containers (%)",
+          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "bMidgetBurst:LootMidget",
+          "text": "Golden spawn burst",
+          "help": "Show a brief flash, dust and golden sparks when a Loot Midget appears. Independent of beam particles.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iLootMidgetSize:LootMidget",
+          "text": "New Loot Midget size (%)",
+          "help": "Applies to new conversions only. Choose 100 to leave actor scale and physics alone. Very small sizes may cause movement issues.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 20,
+            "max": 100,
+            "step": 5
+          }
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Loot filters",
+      "content": [
+        {
+          "type": "section",
+          "text": "Gear and ammunition"
         },
         {
           "id": "bArmor:Main",
@@ -291,24 +394,102 @@
           }
         },
         {
-          "id": "bValuables:Main",
-          "text": "Valuable miscellaneous items",
-          "help": "Show loose miscellaneous items at or above the minimum base value.",
+          "type": "section",
+          "text": "Collectibles"
+        },
+        {
+          "id": "bMagazines:Main",
+          "text": "Magazines and comics",
+          "help": "Cyan beams for perk magazines, catalogs and comics.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
         },
         {
-          "id": "iMinValue:Main",
-          "text": "Minimum value in caps",
-          "help": "Only affects valuable miscellaneous items.",
+          "id": "bBobbleheads:Main",
+          "text": "Bobbleheads",
+          "help": "Cyan beams for bobbleheads, including custom sets.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bRecipes:Main",
+          "text": "Recipes and schematics",
+          "help": "Cyan beams for recipes, brewing tapes and schematics.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bOtherCollectibles:Main",
+          "text": "Other collectibles",
+          "help": "Cyan beams for game tapes, tagged collectibles and sCollectibles entries.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "type": "section",
+          "text": "Aid"
+        },
+        {
+          "id": "bMedicine:Main",
+          "text": "Stimpaks and medicine",
+          "help": "Health red for Stimpaks, RadAway and other recognized remedies.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bFood:Main",
+          "text": "Food and drinks",
+          "help": "Health red for food, water and drinks.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bDrugs:Main",
+          "text": "Drugs and chems",
+          "help": "Deep crimson for chems such as Jet and Psycho.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "type": "section",
+          "text": "Legendary rolls"
+        },
+        {
+          "id": "iSeraphPercent:Main",
+          "text": "Seraph bonus (%)",
+          "help": "Pink at this percentage above base weapon damage or armor protection.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
-            "min": 10,
-            "max": 2000,
-            "step": 10
+            "min": 1,
+            "max": 199,
+            "step": 1
+          }
+        },
+        {
+          "id": "iPearlPercent:Main",
+          "text": "Pearlescent bonus (%)",
+          "help": "Bright cyan at this bonus. Always at least one percentage point above Seraph.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 2,
+            "max": 200,
+            "step": 1
           }
         },
         {

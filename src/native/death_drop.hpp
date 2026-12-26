@@ -1,6 +1,12 @@
 #pragma once
 #include <RE/Fallout.h>
+#include <RE/A/ACTOR_LIFE_STATE.h>
+#include <RE/E/ExtraUniqueID.h>
+#include <RE/P/ProcessLists.h>
+#include <RE/T/TESEquipEvent.h>
+#include <array>
 #include "lootbeams/settings.hpp"
+#include "lootbeams/death_guard.hpp"
 #include "weapon_filter.hpp"
 #include "native_launch.hpp"
 #include <F4SE/F4SE.h>
@@ -23,9 +29,54 @@ struct Entry {
     RE::ObjectRefHandle handle;
     Clock::time_point due;
     Clock::time_point expires;
+    DeathGuard guard;
 };
-inline std::unordered_map<std::uint32_t, Clock::time_point> dying;
+struct Dying {
+    Clock::time_point expires;
+    DeathGuard guard;
+};
+// One short-lived observation per nearby hostile, keyed by the generation-bearing handle.
+inline std::unordered_map<std::uint32_t, Dying> live, dying;
+inline std::size_t cursor = 0;
 inline std::unordered_map<std::uint32_t, Entry> pending;
+// Transfers to another container (including QuickLoot) must not be mistaken
+// for a vanilla world drop. Event callbacks record only IDs, even off-thread.
+struct Change {
+    RE::TESFormID actor, base;
+    bool equip;
+};
+inline std::mutex changesMutex;
+inline std::array<Change, 256> changes{};
+inline std::uint64_t revision = 0;
+inline void recordChange(Change change) {
+    if (!enabled || !session || !change.actor || !change.base) return;
+    std::lock_guard lock(changesMutex);
+    changes[revision++ % changes.size()] = change;
+}
+inline void checkChanges(RE::TESFormID actor, DeathGuard& guard) {
+    if (!guard.hand) return;
+    std::vector<RE::TESFormID> equips;
+    {
+        std::lock_guard lock(changesMutex);
+        if (revision - guard.hand->revision > changes.size()) {
+            guard.identified = false;
+            return;
+        }
+        for (auto i = guard.hand->revision; i < revision; ++i) {
+            const auto& change = changes[i % changes.size()];
+            if (change.actor != actor) continue;
+            if (change.equip) equips.push_back(change.base);
+            else if (change.base == guard.hand->base) guard.conflict = true;
+        }
+    }
+    for (auto id : equips) {
+        auto weapon = RE::TESForm::GetFormByID<RE::TESObjectWEAP>(id);
+        if (weapon && !weapon->IsThrownWeapon() && !weapon->IsBoundWeapon() && !weapon->IsEmbeddedWeapon()) {
+            guard.reserved.insert(id);
+            guard.conflict = true;
+        }
+    }
+}
 inline std::vector<RE::ObjectRefHandle> droppedHandles;
 struct Launch {
     RE::ObjectRefHandle handle;
@@ -76,6 +127,8 @@ inline std::unordered_map<std::uint32_t, Clock::time_point> processed;
 inline void clear() {
     session = false;
     ++epoch;
+    live.clear();
+    cursor = 0;
     dying.clear();
     pending.clear();
     processed.clear();
@@ -87,6 +140,8 @@ inline void loadConfig(const settings::Values& values) {
     bool on = settings::number(values, "deathdrops:bDropEnemyWeapons", 0, 0, 1) != 0;
     if (enabled.exchange(on) != on) {
         ++epoch;
+        live.clear();
+        cursor = 0;
         dying.clear();
         pending.clear();
         launches.clear();
@@ -115,15 +170,108 @@ inline std::vector<std::uint32_t> attachments(const RE::ExtraDataList* extra) {
     std::sort(ids.begin(), ids.end());
     return ids;
 }
+inline Identity identity(RE::BGSInventoryItem& item, std::uint32_t index, const RE::ExtraDataList* extra) {
+    Identity key{attachments(extra), 0, 0, item.IsQuestObject(index)};
+    if (extra) {
+        if (auto unique = extra->GetByType<RE::ExtraUniqueID>()) {
+            key.owner = unique->baseID;
+            key.unique = unique->uniqueID;
+        }
+    }
+    return key;
+}
+// Caller holds the inventory read lock. Preserve linked-list order for this read only.
+inline Stacks readStacks(RE::BGSInventoryItem& item) {
+    Stacks out;
+    std::uint32_t index = 0;
+    for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
+        out.push_back({identity(item, index, stack->extra.get()), stack->GetCount(), stack->IsEquipped()});
+        if (out.size() > 32) break; // Oversized lists fail reconciliation.
+    }
+    return out;
+}
+inline void rememberEquipped(RE::Actor& actor, DeathGuard& guard, bool alive = false) {
+    auto list = actor.inventoryList;
+    if (!list) return;
+    RE::BSAutoReadLock lock(list->rwLock);
+    for (auto& item : list->data) {
+        auto weapon = item.object ? item.object->As<RE::TESObjectWEAP>() : nullptr;
+        if (!weapon) continue;
+        std::uint32_t index = 0;
+        for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
+            if (!stack->IsEquipped()) continue;
+            const bool primary = !weapon->IsThrownWeapon() && !weapon->IsBoundWeapon() &&
+                                 !weapon->IsEmbeddedWeapon();
+            const auto id = weapon->GetFormID();
+            if (alive && primary && !guard.hand) guard.hand = LiveHand{id, readStacks(item)};
+            guard.remember(id, primary);
+            if (primary && guard.hand && !guard.conflict) {
+                if (!hasEquipped(guard.hand->before, identity(item, index, stack->extra.get()))) {
+                    guard.conflict = true;
+                }
+            }
+        }
+    }
+}
+inline void sampleLiving(RE::PlayerCharacter& player, Clock::time_point now) {
+    std::erase_if(live, [&](auto& e) { return e.second.expires < now; });
+    auto processes = RE::ProcessLists::GetSingleton();
+    if (!processes) return;
+    auto& handles = processes->highActorHandles;
+    const auto origin = player.GetPosition();
+    std::uint64_t start;
+    {
+        std::lock_guard lock(changesMutex);
+        start = revision;
+    }
+    unsigned budget = 24;
+    for (std::size_t n = 0; n < handles.size() && budget; ++n) {
+        if (cursor >= handles.size()) cursor = 0;
+        auto handle = handles[cursor++];
+        auto actor = handle.get();
+        if (!actor || actor.get() == &player || actor->IsDeleted() || actor->IsDisabled() ||
+            actor->lifeState != static_cast<unsigned>(RE::ACTOR_LIFE_STATE::kAlive) ||
+            !actor->inventoryList || !actor->Get3D()) continue;
+        const auto id = handle.get_handle();
+        if (dying.contains(id) || pending.contains(id) || processed.contains(id)) continue;
+        auto pos = actor->GetPosition();
+        if (std::hypot(pos.x - origin.x, pos.y - origin.y, pos.z - origin.z) > 2400.f ||
+            !actor->GetHostileToActor(&player)) continue;
+        --budget;
+        DeathGuard guard;
+        rememberEquipped(*actor, guard, true);
+        if (guard.hand) {
+            guard.hand->revision = start;
+            live.insert_or_assign(id, Dying{now + 1500ms, std::move(guard)});
+        } else {
+            live.erase(id);
+        }
+    }
+}
+inline DeathGuard takeLive(std::uint32_t id, Clock::time_point now) {
+    auto node = live.extract(id);
+    if (!node.empty() && node.mapped().expires >= now) return std::move(node.mapped().guard);
+    return {};
+}
+inline Stacks currentStacks(RE::Actor& actor, std::uint32_t base) {
+    auto list = actor.inventoryList;
+    if (!list) return {};
+    RE::BSAutoReadLock lock(list->rwLock);
+    for (auto& item : list->data) {
+        if (item.object && item.object->GetFormID() == base) return readStacks(item);
+    }
+    return {};
+}
 struct StackChoice {
     RE::TESBoundObject* base;
     std::uint32_t index;
     std::uint32_t count;
-    std::vector<std::uint32_t> mods;
+    Stack stack;
+    bool planned;
 };
 inline unsigned excludedDropLogs = 0;
-inline std::optional<StackChoice> choose(RE::Actor& actor,
-                                         const std::unordered_set<RE::TESBoundObject*>& skipped) {
+inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& guard,
+                                         const std::optional<SparePlan>& plan) {
     auto list = actor.inventoryList;
     if (!list) {
         return {};
@@ -132,16 +280,30 @@ inline std::optional<StackChoice> choose(RE::Actor& actor,
     for (auto& item : list->data) {
         auto base = item.object;
         auto weapon = base ? base->As<RE::TESObjectWEAP>() : nullptr;
-        if (!weapon || skipped.contains(base)) {
+        if (!weapon) {
+            continue;
+        }
+        const bool planned = plan && guard.hand && base->GetFormID() == guard.hand->base;
+        Stacks stacks;
+        if (planned) {
+            stacks = readStacks(item);
+            if (!plan->matches(stacks)) continue;
+        } else if (!guard.allows(base->GetFormID(), false)) {
             continue;
         }
         std::uint32_t index = 0;
         for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
-            if (!stack->GetCount()) {
+            auto count = stack->GetCount();
+            if (planned) {
+                count = plan->available(stacks[index]);
+            } else if (stack->IsEquipped() || item.IsQuestObject(index)) {
                 continue;
             }
+            if (!count || count > 32767) continue;
             if (weaponfilter::eligible(*weapon, stack->extra.get(), true)) {
-                return StackChoice{base, index, stack->GetCount(), attachments(stack->extra.get())};
+                auto chosen = planned ? stacks[index]
+                                      : Stack{identity(item, index, stack->extra.get()), count, false};
+                return StackChoice{base, index, count, std::move(chosen), planned};
             }
             if (excludedDropLogs++ < 60) {
                 REX::INFO("Death drop filtered {:08X} on actor {:08X}: non-loot or non-droppable weapon",
@@ -151,36 +313,42 @@ inline std::optional<StackChoice> choose(RE::Actor& actor,
     }
     return {};
 }
-inline void drop(RE::Actor& actor) {
-    // Re-read stack indices after every operation; never hold an inventory lock
-    // while calling the engine's mutating RemoveItem routine.
-    std::unordered_set<RE::TESBoundObject*> skipped;
+inline void drop(RE::Actor& actor, DeathGuard guard) {
+    rememberEquipped(actor, guard);
+    checkChanges(actor.GetFormID(), guard);
+    if (!guard.identified) {
+        REX::INFO("Death drop {:08X}: hand weapon unknown, leaving inventory intact", actor.GetFormID());
+        return;
+    }
+    for (auto id : guard.reserved) {
+        if (!guard.hand || guard.hand->base != id || guard.conflict) {
+            REX::INFO("Death drop {:08X}: reserved entire base {:08X} for the game", actor.GetFormID(), id);
+        }
+    }
+    std::optional<SparePlan> plan;
+    if (guard.hand && !guard.conflict) {
+        auto& hand = *guard.hand;
+        plan = hand.reconcile(currentStacks(actor, hand.base));
+        REX::INFO("Death drop {:08X}: base {:08X}, {}", actor.GetFormID(), hand.base,
+                  !plan ? "uncertain stacks, skipping base" :
+                  plan->keep ? "reserve one copy" : "one copy already removed");
+    }
+    // Re-read stack indices after every operation; never hold the inventory
+    // lock while calling the engine's indexed removal routine.
     constexpr unsigned cap = 32;
     unsigned dropped = 0;
     for (unsigned i = 0; i < cap; ++i) {
         if (!actor.IsDead(false) || !actor.inventoryList || actor.IsDeleted() || actor.IsDisabled()) {
             break;
         }
-        auto c = choose(actor, skipped);
+        auto c = choose(actor, guard, plan);
         if (!c) {
-            break;
-        }
-        // Conservative: if ANY copy of this base form is quest-bound, leave
-        // all copies of that base on the corpse.
-        if (actor.inventoryList->GetQuestItemCount(c->base) > 0) {
-            skipped.insert(c->base);
-            continue;
-        }
-        if (c->count > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) {
             break;
         }
         auto before = actor.GetInventoryObjectCount(c->base);
         if (before < c->count) {
             break;
         }
-        RE::TESObjectREFR::RemoveItemData request(c->base, static_cast<std::int32_t>(c->count));
-        request.stackData.push_back(c->index);
-        request.reason = RE::ITEM_REMOVE_REASON::KDropping;
         // Small radial separation above the corpse, rather than a violent
         // impulse that could send legendary weapons through level geometry.
         auto loc = actor.GetPosition();
@@ -194,7 +362,14 @@ inline void drop(RE::Actor& actor) {
         loc.x += r * std::cos(a);
         loc.y += r * std::sin(a);
         loc.z += 48.f;
+        RE::NiPoint3 rotation{};
+        // AE 1.11.240 DropObject constructs a fresh request with no stack IDs.
+        // Call the same virtual RemoveItem with the exact index and partial count.
+        RE::TESObjectREFR::RemoveItemData request(c->base, static_cast<std::int32_t>(c->count));
+        request.stackData.push_back(c->index);
+        request.reason = RE::ITEM_REMOVE_REASON::KDropping;
         request.dropLoc = &loc;
+        request.rotate = &rotation;
         auto result = actor.RemoveItem(request);
         auto after = actor.GetInventoryObjectCount(c->base);
         if (!result || before < after || before - after != c->count) {
@@ -204,13 +379,18 @@ inline void drop(RE::Actor& actor) {
         }
         auto world = result.get();
         if (!world || world->GetObjectReference() != c->base ||
-            attachments(world->extraList.get()) != c->mods) {
+            attachments(world->extraList.get()) != c->stack.key.mods) {
             REX::WARN("Drop {:08X}: base or OMOD preservation unconfirmed, stopping without retry",
                       c->base->GetFormID());
             break;
         }
-        REX::INFO("Drop {:08X}: base and {} active OMODs match original stack", c->base->GetFormID(),
-                  c->mods.size());
+        if (c->planned && (!plan->consume(c->stack, c->count) ||
+                           !plan->matches(currentStacks(actor, c->base->GetFormID())))) {
+            REX::WARN("Death drop stopped: unexpected remaining stacks for {:08X}", c->base->GetFormID());
+            break;
+        }
+        REX::INFO("Drop {:08X}: base and {} active OMODs match inventory stack",
+                  c->base->GetFormID(), c->stack.key.mods.size());
         ++dropped;
         if (droppedHandles.size() < 128) {
             droppedHandles.push_back(result);
@@ -219,8 +399,9 @@ inline void drop(RE::Actor& actor) {
             auto now = Clock::now();
             launches.push_back({result, .24f * std::cos(a), .24f * std::sin(a), now + 50ms, now + 1500ms});
         }
-        REX::INFO("Death drop {:08X}: original stack {} x{}, new handle {:08X}", c->base->GetFormID(),
-                  c->index, c->count, result.get_handle());
+        REX::INFO("Death drop {:08X}: RemoveItem spare stack {} x{}, new handle {:08X}",
+                  c->base->GetFormID(), c->index, c->count,
+                  result.get_handle());
     }
     if (dropped) {
         REX::INFO("Death drop: {} weapon stacks from {:08X}", dropped, actor.GetFormID());
@@ -231,12 +412,13 @@ inline void tick() {
         return;
     }
     auto now = Clock::now();
-    std::erase_if(dying, [&](auto& e) { return e.second < now; });
+    std::erase_if(dying, [&](auto& e) { return e.second.expires < now; });
     std::erase_if(processed, [&](auto& e) { return e.second < now; });
     auto player = RE::PlayerCharacter::GetSingleton();
     if (!player) {
         return;
     }
+    sampleLiving(*player, now);
     unsigned budget = 2;
     for (auto it = pending.begin(); it != pending.end();) {
         if (it->second.expires < now) {
@@ -263,13 +445,14 @@ inline void tick() {
             continue;
         }
         auto id = it->first;
+        auto guard = std::move(it->second.guard);
         it = pending.erase(it);
         if (processed.contains(id)) {
             continue;
         }
         processed[id] = now + 60s;
         --budget;
-        drop(*actor);
+        drop(*actor, std::move(guard));
     }
 }
 class Sink final : public RE::BSTEventSink<RE::TESDeathEvent> {
@@ -302,31 +485,50 @@ class Sink final : public RE::BSTEventSink<RE::TESDeathEvent> {
                 // that all NPCs killed by the player are enemies.
                 bool hostile = actor->GetHostileToActor(player);
                 if (!dead) {
-                    if (hostile && dying.size() < 256) {
-                        dying[id] = now + 15s;
+                    if (hostile && (dying.size() < 256 || dying.contains(id))) {
+                        auto& state = dying[id];
+                        if (state.expires < now) state.guard = takeLive(id, now);
+                        state.expires = now + 15s;
+                        rememberEquipped(*actor, state.guard);
                     }
                     return;
                 }
+                auto guard = takeLive(id, now);
                 auto found = dying.find(id);
                 if (found != dying.end()) {
-                    hostile = hostile || found->second >= now;
+                    if (found->second.expires >= now) {
+                        hostile = true;
+                        guard = std::move(found->second.guard);
+                    }
                     dying.erase(found);
                 }
-                if (!hostile || processed.contains(id) || pending.contains(id) || pending.size() >= 128) {
+                if ((!hostile && !guard.hand) || processed.contains(id) || pending.contains(id) ||
+                    pending.size() >= 128) {
                     return;
                 }
-                pending.emplace(id, Entry{h, now + 1s, now + 12s});
+                rememberEquipped(*actor, guard);
+                pending.emplace(id, Entry{h, now + 1s, now + 12s, std::move(guard)});
             });
         }
         return RE::BSEventNotifyControl::kContinue;
     }
 };
 inline Sink sink;
+class EquipSink final : public RE::BSTEventSink<RE::TESEquipEvent> {
+  public:
+    RE::BSEventNotifyControl ProcessEvent(const RE::TESEquipEvent& event,
+                                          RE::BSTEventSource<RE::TESEquipEvent>*) override {
+        if (event.equipped && event.actor) recordChange({event.actor->GetFormID(), event.baseObject, true});
+        return RE::BSEventNotifyControl::kContinue;
+    }
+};
+inline EquipSink equipSink;
 inline bool registered = false;
 inline void registerSink() {
     if (!registered) {
         if (auto source = RE::TESDeathEvent::GetEventSource()) {
             source->RegisterSink(&sink);
+            if (auto equip = RE::TESEquipEvent::GetEventSource()) equip->RegisterSink(&equipSink);
             registered = true;
         }
     }

@@ -1,18 +1,38 @@
+using Pickup = items::Kind;
+template <class T>
+Pickup identifyPickup(T& item) {
+    items::Markers markers;
+    if constexpr (std::is_base_of_v<RE::BGSKeywordForm, T>) {
+        item.ForEachKeyword([&](RE::BGSKeyword* keyword) {
+            if (auto name = keyword->formEditorID.c_str(); name && *name) markers.keyword(name);
+            return RE::BSContainer::ForEachResult::kContinue;
+        });
+    }
+    std::string metadata;
+    for (auto s : {item.GetFormEditorID(), item.GetModel(), item.GetFullName()}) {
+        if (s && *s) {
+            metadata += s;
+            metadata += '\n';
+        }
+    }
+    bool addictive = false;
+    if constexpr (std::is_same_v<T, RE::AlchemyItem>) {
+        addictive = item.data.addictionItem && item.data.addictionChance > 0;
+    }
+    return markers.identify(std::is_same_v<T, RE::AlchemyItem>, std::is_same_v<T, RE::TESObjectBOOK>,
+                            addictive, std::move(metadata));
+}
 struct LootOptions {
-    bool armor = false, ammo = false, valuables = false, onlyLegendary = false, sound = false, shine = false;
-    unsigned minimumValue = 250;
-    std::unordered_set<RE::TESFormID> blocked;
-    void load(const settings::Values& values) {
-        auto on = [&](const char* key) { return settings::number(values, key, 0, 0, 1) != 0; };
-        armor = on("main:bArmor");
-        ammo = on("main:bAmmo");
-        valuables = on("main:bValuables");
-        onlyLegendary = on("main:bLegendaryOnly");
-        sound = on("main:bLegendarySound");
-        shine = on("main:bLootShine") && F4SE::GetPluginInfo("LootShine") != nullptr;
-        minimumValue = settings::number(values, "main:iMinValue", 250, 10, 2000);
-        blocked.clear();
-        auto it = values.find("main:sblacklist");
+    using Forms = std::unordered_set<RE::TESFormID>;
+    bool armor = false, ammo = false, onlyLegendary = false, sound = false, shine = false;
+    loot::RollThresholds thresholds;
+    Forms blocked, collectibles;
+    std::array<bool, static_cast<unsigned>(Pickup::none)> enabled{};
+    std::unordered_map<RE::TESFormID, Pickup> cache;
+
+    static void readForms(const settings::Values& values, const char* key, Forms& forms) {
+        forms.clear();
+        auto it = values.find(key);
         if (it == values.end()) {
             return;
         }
@@ -24,7 +44,7 @@ struct LootOptions {
                 continue;
             }
             if (entry->plugin.empty()) {
-                blocked.insert(entry->id);
+                forms.insert(entry->id);
             } else if (data) {
                 auto file = data->LookupModByName(entry->plugin);
                 if (!file || file->compileIndex == 0xFF ||
@@ -33,35 +53,70 @@ struct LootOptions {
                 }
                 auto id = data->LookupFormID(entry->id, entry->plugin);
                 if (id) {
-                    blocked.insert(id);
+                    forms.insert(id);
                 }
             }
         }
     }
-    bool supports(RE::TESBoundObject* obj) const {
-        if (!obj || blocked.contains(obj->GetFormID())) {
-            return false;
+    void load(const settings::Values& values) {
+        auto on = [&](const char* key, int fallback = 0) {
+            return settings::number(values, key, fallback, 0, 1) != 0;
+        };
+        armor = on("main:bArmor");
+        ammo = on("main:bAmmo");
+        enabled = {on("main:bMagazines", 1), on("main:bBobbleheads", 1), on("main:bRecipes", 1),
+                   on("main:bOtherCollectibles", 1), on("main:bMedicine", 1), on("main:bFood", 1),
+                   on("main:bDrugs", 1)};
+        onlyLegendary = on("main:bLegendaryOnly");
+        sound = on("main:bLegendarySound");
+        shine = on("main:bLootShine") && F4SE::GetPluginInfo("LootShine") != nullptr;
+        thresholds.seraph = settings::number(values, "main:iSeraphPercent", 25, 1, 199);
+        thresholds.pearl = settings::number(values, "main:iPearlPercent", 50, 2, 200);
+        readForms(values, "main:sblacklist", blocked);
+        readForms(values, "main:scollectibles", collectibles);
+        cache.clear();
+    }
+    Pickup pickup(RE::TESBoundObject& obj) {
+        auto id = obj.GetFormID();
+        if (auto it = cache.find(id); it != cache.end()) return it->second;
+        Pickup kind;
+        if (collectibles.contains(id)) {
+            kind = Pickup::other;
+        } else if (id == 0x1A71E8 || id == 0x51388 || (id >= 0x178B1E && id <= 0x178B22)) {
+            // Base game recipe notes and brewing tapes may lose their editor IDs at runtime.
+            kind = Pickup::recipe;
+        } else if (auto book = obj.As<RE::TESObjectBOOK>()) {
+            kind = identifyPickup(*book);
+        } else if (auto misc = obj.As<RE::TESObjectMISC>()) {
+            kind = identifyPickup(*misc);
+        } else if (auto aid = obj.As<RE::AlchemyItem>()) {
+            kind = identifyPickup(*aid);
+        } else if (auto tape = obj.As<RE::BGSNote>()) {
+            kind = identifyPickup(*tape);
+        } else {
+            return Pickup::none;
         }
-        if (obj->As<RE::TESObjectWEAP>()) {
-            return true;
-        }
-        if (armor && obj->As<RE::TESObjectARMO>()) {
-            return true;
-        }
-        if (onlyLegendary) {
-            return false;
-        }
-        if (ammo && obj->As<RE::TESAmmo>()) {
-            return true;
-        }
-        if (valuables) {
-            if (auto misc = obj->As<RE::TESObjectMISC>()) {
-                return misc->value >= static_cast<int>(minimumValue);
-            }
-        }
-        return false;
+        if (id && !obj.IsCreated()) cache.emplace(id, kind);
+        return kind;
+    }
+    bool supports(RE::TESBoundObject* obj) {
+        if (!obj || blocked.contains(obj->GetFormID())) return false;
+        if (obj->As<RE::TESObjectWEAP>()) return true;
+        if (obj->As<RE::TESObjectARMO>()) return armor;
+        if (onlyLegendary) return false;
+        if (obj->As<RE::TESAmmo>()) return ammo;
+        auto kind = pickup(*obj);
+        return kind != Pickup::none && enabled[static_cast<unsigned>(kind)];
     }
 } options;
+
+float protection(const RE::TESObjectARMO::InstanceData& data) {
+    float total = data.rating;
+    if (data.damageTypes) {
+        for (auto& entry : *data.damageTypes) total += static_cast<float>(entry.second.i);
+    }
+    return total;
+}
 std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList* extra) {
     if (!options.supports(obj)) {
         return {};
@@ -72,19 +127,27 @@ std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList*
         }
         auto& d = weaponfilter::instance(*w, extra);
         auto s = stats(d);
-        auto improvementScore = &d != &w->weaponData ? improvement(stats(w->weaponData), s) : std::nullopt;
-        return rate(calibration.evaluate(category(*w, d), s, improvementScore, legendary(extra)));
+        const bool modified = &d != &w->weaponData;
+        auto base = modified ? stats(w->weaponData) : s;
+        auto improvementScore = modified ? improvement(base, s) : std::nullopt;
+        auto rating = rate(calibration.evaluate(category(*w, d), s, improvementScore, legendary(extra)));
+        return options.thresholds.promote(rating, base.damage.value_or(0), s.damage.value_or(0));
     }
     if (auto armor = obj->As<RE::TESObjectARMO>()) {
-        return loot::byValue(armor->armorData.value, legendary(extra));
+        auto rating = loot::byValue(armor->armorData.value, legendary(extra));
+        if (extra && rating.tier == Tier::legendary) {
+            auto instance = extra->GetByType<RE::ExtraInstanceData>();
+            if (instance && instance->base == armor && instance->data) {
+                auto data = static_cast<const RE::TESObjectARMO::InstanceData*>(instance->data.get());
+                return options.thresholds.promote(rating, protection(armor->armorData), protection(*data));
+            }
+        }
+        return rating;
     }
     if (auto ammo = obj->As<RE::TESAmmo>()) {
         return loot::byValue(std::max(0, ammo->value), false);
     }
-    if (auto misc = obj->As<RE::TESObjectMISC>()) {
-        return loot::byValue(std::max(0, misc->value), false);
-    }
-    return {};
+    return Rating{items::beam(options.pickup(*obj)), 0.f, 1.f};
 }
 void soundDrop(RE::TESBoundObject* obj, RE::NiPoint3 position) {
     auto manager = RE::BSAudioManager::GetSingleton();

@@ -20,7 +20,23 @@ Each rarity has eight beam slots, with up to 40 beams overall. The light limit i
 
 ## Loot filters
 
-Weapons are enabled by default. You can also show loose armor, ammunition, and valuables. For these items, the base price per item sets rarity. Uncommon starts at 50 caps, rare at 250, and epic at 1000. Active legendary attachments take priority.
+Use MCM → Loot filters. Weapons, collectibles and aid are on by default. Armor and ammunition are optional. The old miscellaneous value switch and minimum price are ignored. The minimum rarity setting applies to gear and ammo. Legendary only hides all pickups except legendary gear.
+
+- Magazines, bobbleheads, recipes and other collectibles each have a switch. They share Pearlescent cyan (#00FFFF) with a shorter beam.
+- Stimpaks and medicine have a separate switch from food and drinks. Both use health red (#CF4747). Drugs and chems use deep crimson (#A41028).
+- Loose armor and ammunition use the base value per item. Uncommon starts at 50 caps, rare at 250 and epic at 1000.
+
+Collectibles use keywords, models and names across plugins. Other collectibles include game tapes and tagged collectibles. For unrecognized items, add base forms to sCollectibles under [Main] in Data/F4SE/Plugins/LootBeams.ini. For example, sCollectibles=MyMod.esp|000801,Example.esl|802. These use the Other collectibles switch. The blacklist takes priority.
+
+## Legendary rolls
+
+An active legendary attachment starts at orange. Seraph pink (#FF9AB8) starts at +25% over base damage or protection. Pearlescent cyan starts at +50%. Adjust both percentages in Loot filters. The effective Pearlescent threshold is at least one percentage point above Seraph.
+
+The comparison uses the dropped instance against its own base form, including typed damage or resistances. Installed upgrades count. Player perks and conditional effects outside these stats do not count. Missing instance data or a zero base keeps the orange beam. These colors do not change item stats or drop odds.
+
+Color reference for health, Seraph and Pearlescent is the [BL2 community rarity table](https://github.com/BLCM/BLCMods/blob/master/Borderlands%202%20mods/Greem/Resources/BL2/Rarity%20Colours.txt). Deep crimson is a custom shade.
+
+## Exclusions and compatibility
 
 To exclude base items, set sBlacklist under [Main] in Data/F4SE/Plugins/LootBeams.ini. For example, sBlacklist=MyMod.esp|000801,FE123AAA. Plugin-relative IDs survive load order changes.
 
