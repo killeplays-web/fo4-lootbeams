@@ -28,11 +28,11 @@ int main() {
         for (bool equipped : {false, true}) {
             auto plan = live.reconcile({{gun, n, equipped}});
             check(plan && plan->keep && plan->available(plan->expected.front()) == n - 1);
-            check(!plan->consume(gun, n));
-            if (n > 1) check(plan->consume(gun, n - 1));
+            check(!plan->consume(plan->expected.front(), n));
+            if (n > 1) check(plan->consume(plan->expected.front(), n - 1));
             check(plan->matches({{gun, 1, equipped}}));
             check(plan->available(plan->expected.front()) == 0);
-            check(!plan->consume(gun, 1));
+            check(!plan->consume(plan->expected.front(), 1));
         }
         Stacks after;
         if (n > 1) after.push_back({gun, n - 1, false});
@@ -40,8 +40,10 @@ int main() {
         check(gone && !gone->keep);
         if (n > 1) {
             check(gone->available(after.front()) == n - 1);
-            check(gone->consume(gun, n - 1));
-            check(!live.reconcile({{gun, n - 1, true}}));
+            check(gone->consume(after.front(), n - 1));
+            // Remainder still flagged equipped: keep one more, never one too few.
+            auto flagged = live.reconcile({{gun, n - 1, true}});
+            check(flagged && flagged->available(flagged->expected.front()) == n - 2);
         }
         check(gone->matches({}));
         check(!live.reconcile({{gun, n + 1, false}}));
@@ -51,19 +53,44 @@ int main() {
     Stacks reordered{{quest, 1, false}, {other, 1, false}, {gun, 2, false}, {legendary, 1, false}};
     auto plan = mixed.reconcile(reordered);
     check(plan && !plan->keep && plan->matches(reordered));
-    check(plan->available(reordered[0]) == 0 && !plan->consume(quest, 1));
+    check(plan->available(reordered[0]) == 0 && !plan->consume(reordered[0], 1));
     check(plan->available(reordered[1]) == 1 && plan->available(reordered[2]) == 2);
-    check(plan->consume(legendary, 1) && !plan->matches(reordered));
+    check(plan->consume(Stack{legendary, 1, false}, 1) && !plan->matches(reordered));
     reordered.pop_back();
     check(plan->matches(reordered) && !mixed.reconcile(reordered));
-    check(plan->consume(other, 1) && plan->consume(gun, 2) && plan->matches({{quest, 1, false}}));
+    check(plan->consume(Stack{other, 1, false}, 1) && plan->consume(Stack{gun, 2, false}, 2));
+    check(plan->matches({{quest, 1, false}}));
     LiveHand single{1, {{gun, 1, true}, {legendary, 1, false}}};
     auto spare = single.reconcile({{legendary, 1, false}});
     check(spare && spare->available(spare->expected.front()) == 1);
     check(!single.reconcile({{legendary, 1, true}}));
     check(!single.reconcile({{other, 1, false}, {legendary, 1, false}}));
-    check(!single.reconcile({{gun, 1, false}, {gun, 1, false}}));
-    check(!LiveHand{1, {{gun, 1, true}, {gun, 1, false}}}.reconcile({{gun, 1, false}}));
+    check(!single.reconcile({{gun, 2, false}, {legendary, 1, false}}));
+    // Split layout: 1 equipped + 2 loose of the same identity.
+    const Stack held{gun, 1, true}, loose{gun, 2, false};
+    LiveHand split{1, {loose, held}};
+    auto both = split.reconcile({held, loose});
+    check(both && both->available(held) == 0 && both->available(loose) == 2);
+    check(both->consume(loose, 2) && both->matches({held}));
+    auto taken = split.reconcile({loose});
+    check(taken && !taken->keep && taken->available(loose) == 2);
+    // Flag cleared before the engine removed anything: exactly one copy stays.
+    for (const Stacks& now : {Stacks{{gun, 1, false}, loose}, Stacks{loose, loose}, Stacks{{gun, 3, false}}}) {
+        LiveHand hand{1, {{gun, total(now, gun) - 2, true}, loose}};
+        auto plan2 = hand.reconcile(now);
+        check(plan2 && plan2->keep);
+        unsigned removed = 0;
+        for (std::size_t i = 0; i < plan2->expected.size();) {
+            const auto stack = plan2->expected[i];
+            const auto n = plan2->available(stack);
+            if (!n) { ++i; continue; }
+            check(plan2->consume(stack, n));
+            removed += n;
+            i = 0;
+        }
+        check(removed == total(now, gun) - 1 && total(plan2->expected, gun) == 1);
+    }
+    check(!split.reconcile({{gun, 1, false}}));
     check(!LiveHand{1, {{gun, 1, true}, {other, 1, true}}}.reconcile({{gun, 1, false}, {other, 1, false}}));
     check(!LiveHand{1, {{gun, 1, false}}}.reconcile({{gun, 1, false}}));
     DeathGuard switched;
