@@ -10,6 +10,9 @@ For three identical rifles with one equipped, Loot Beams can drop two spares in 
 
 - If three remain, reserve one for Fallout 4 and drop two.
 - If two remain and the equipped flag cleared, the missing copy is already accounted for. Drop both remaining copies.
+- If two remain and one is still flagged equipped, keep it and drop one.
+
+Copies are counted per identity across stacks, so one stack of three and a split of one equipped plus two loose are handled the same way.
 
 Each stack is matched by base weapon, active attachments, unique ID when present and quest status. A different legendary or modded copy can drop independently. Quest stacks stay on the corpse. Changed attachments, ambiguous matches, an intervening weapon switch or a recorded inventory transfer of the same weapon prevent splitting. Without a fresh observation, the entire identified hand weapon base stays reserved. If the hand weapon is unknown, the plugin skips the corpse.
 
