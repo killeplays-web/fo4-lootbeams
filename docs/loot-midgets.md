@@ -6,7 +6,9 @@ Loot Midgets are an opt-in encounter variant. Keep the MCM switch off on a regul
 
 - Enable **Loot Midgets** in MCM and set the spawn chance from 0–100%.
 - Only supported hostile humanoid groups are considered; the feature waits until at least two nearby eligible hostile actors are present.
-- A selected actor is renamed, scaled to 20%, and receives a temporary +100 SpeedMult modifier.
+- The plugin converts existing enemies. It checks active actors every 750 ms, including actors already present when you enable the switch. Each actor has a fixed roll based on its reference ID.
+- A new conversion needs stable 3D and a character controller for 1.5 seconds. The plugin confirms the name and applies a temporary SpeedMult bonus. Existing named midgets are not resized again.
+- **New Loot Midget size** defaults to 50%. Choose 100% to skip the scale change for testing, or 20% for the original size. Changing this setting does not repair actors already saved. Enable `bDebugLog=1` to log group counts.
 - Health and attack output receive additional difficulty-dependent multipliers. Fallout 4's own difficulty damage scaling remains active separately.
 - On death, the midget attempts eight drops (two Legendary, three Epic, three Rare), each a gun, melee weapon or armor piece with equal chance, plus two ammo stacks. Higher tiers get random mods more often and favor more valuable ones.
 

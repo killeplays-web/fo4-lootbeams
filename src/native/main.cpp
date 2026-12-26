@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <RE/Fallout.h>
+#include <RE/M/MiddleHighProcessData.h>
+#include <RE/P/ProcessLists.h>
+#include <RE/S/SIT_SLEEP_STATE.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "lootbeams/loot.hpp"

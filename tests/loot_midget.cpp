@@ -11,6 +11,8 @@ int main() {
     check(difficultyMultipliers(5).health == 1.75f && difficultyMultipliers(5).damage == 1.50f);
     check(difficultyMultipliers(6).health == 1.75f && difficultyMultipliers(6).damage == 1.50f);
     check(difficultyMultipliers(99).health == 1.00f && difficultyMultipliers(99).damage == 1.00f);
+    check(shouldResize(100, 50) && shouldResize(100, 20));
+    check(!shouldResize(50, 50) && !shouldResize(85, 100) && !shouldResize(100, 0));
     unsigned hits = 0;
     for (std::uint32_t id = 0xFF000000u; id < 0xFF000000u + 10000; ++id) {
         check(!spawnRoll(id, 0));

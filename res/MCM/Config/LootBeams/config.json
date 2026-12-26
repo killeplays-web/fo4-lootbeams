@@ -254,7 +254,7 @@
         {
           "id": "bDropEnemyWeapons:DeathDrops",
           "text": "Enemy weapon drops (experimental)",
-          "help": "Move eligible weapons from defeated enemies into the world. Test on a separate save.",
+          "help": "Drop spare weapons. Fallout 4 handles the equipped weapon. If its identity is uncertain, the inventory stays intact.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
@@ -295,6 +295,18 @@
             "min": 0,
             "max": 100,
             "step": 1
+          }
+        },
+        {
+          "id": "iLootMidgetSize:LootMidget",
+          "text": "New Loot Midget size (%)",
+          "help": "Applies to new conversions only. Choose 100 to leave actor scale and physics alone. Very small sizes may cause movement issues.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 20,
+            "max": 100,
+            "step": 5
           }
         },
         {

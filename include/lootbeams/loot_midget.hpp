@@ -35,6 +35,10 @@ constexpr DifficultyMultipliers difficultyMultipliers(int difficulty) {
         default: return {1.00f, 1.00f};
     }
 }
+// 100% is a diagnostic bypass, preserving custom actor scale.
+constexpr bool shouldResize(unsigned current, unsigned requested) {
+    return requested >= 20 && requested < 100 && current != requested;
+}
 // Deterministic 0-99 bucket from the actor's reference ID (splitmix64 mix).
 constexpr bool spawnRoll(std::uint32_t refID, unsigned chance) {
     std::uint64_t x = refID + 0x9E3779B97F4A7C15ull;

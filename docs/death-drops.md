@@ -2,10 +2,8 @@
 
 Enable **Enemy weapon drops** in MCM or set `bDropEnemyWeapons=1` under `[DeathDrops]`. This experimental option changes inventories. Use a separate save.
 
-After a nearby hostile actor dies, the plugin waits one second for normal death handling. It asks the engine to drop eligible weapon stacks still on the body. Armor, ammo, and quest-protected weapons stay on the corpse. Existing corpses are skipped.
+Fallout 4 handles the equipped weapon. Loot Beams records equipped weapon base IDs during both death notifications and again before selecting spares one second later. If the equip flag disappears, the recorded base stays reserved. Other copies with the same base stay on the body because stack indices can change. If the plugin cannot identify a hand weapon, it skips that corpse. Check the log for `reserved` and `hand weapon unknown`.
 
-Each candidate is selected as an individual inventory stack. Quest protection is checked per stack, so a quest-bound copy does not hide a separate ordinary copy of the same weapon. Drops use the actor's native `DropObject` path with the selected stack ID and instance data; this is important for equipped weapons because the engine owns unequipping and hand-state cleanup. The plugin checks the inventory count, base form, and active attachments after each operation. Any uncertain result stops processing that corpse; it never spawns a replacement or retries a possibly completed drop.
-
-Custom names, condition, scripted effects, and equipped-stack cleanup still require in-game verification on the supported runtime. The native engine path reduces the duplication risk but cannot be considered gameplay-proven from source review alone.
+Eligible spare weapons use the actor's native `DropObject` with the selected stack index and instance data. Quest protection is checked per stack. The plugin verifies the inventory count, base form and active attachments after each drop and stops on an uncertain result. Existing corpses are skipped. No nearby weapon is deleted.
 
 Set `iDropImpulse=0` to disable the toss while keeping drops enabled.

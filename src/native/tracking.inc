@@ -27,7 +27,6 @@ struct Events final : RE::BSTEventSink<RE::TESObjectLoadedEvent>,
     RE::BSEventNotifyControl ProcessEvent(const RE::TESObjectLoadedEvent& e,
                                           RE::BSTEventSource<RE::TESObjectLoadedEvent>*) override {
         queue({e.formID, !e.loaded, false});
-        lootmidget::onLoaded(e.formID, e.loaded);
         return RE::BSEventNotifyControl::kContinue;
     }
     RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent& e,

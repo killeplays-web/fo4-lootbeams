@@ -14,7 +14,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
-#include <mutex>
 #include <limits>
 #include <optional>
 #include <random>
@@ -33,14 +32,22 @@ inline std::atomic_bool session{false};
 inline std::atomic_uint64_t epoch{0};
 inline bool enabled = false;
 inline unsigned spawnChance = 5;
-inline std::mutex queueMutex;
-inline std::vector<RE::TESFormID> loadedQueue;
+inline unsigned sizePercent = 50;
+inline bool debug = false;
+inline Clock::time_point nextScan{}, nextReport{};
 struct Candidate {
     RE::ObjectRefHandle handle;
+    RE::NiPoint3 position;
     std::string archetype;
-    Clock::time_point due;
-    Clock::time_point expires;
 };
+struct Observation {
+    std::uint32_t handle;
+    std::uintptr_t root;
+    std::uintptr_t controller;
+    Clock::time_point since;
+};
+inline std::unordered_map<RE::TESFormID, Observation> observed;
+inline std::unordered_set<RE::TESFormID> converted;
 struct PendingDeath {
     RE::ObjectRefHandle handle;
     Clock::time_point due;
@@ -53,11 +60,7 @@ struct Launch {
     Clock::time_point due;
     Clock::time_point expires;
 };
-inline std::unordered_map<RE::TESFormID, Candidate> candidates;
 inline std::unordered_map<std::uint32_t, PendingDeath> pendingDeaths;
-inline std::unordered_set<RE::TESFormID> attempted;
-// Every eligible hostile seen, rolled or not, so group size does not shrink after a roll.
-inline std::unordered_map<RE::TESFormID, RE::ObjectRefHandle> hostiles;
 inline std::unordered_set<std::uint32_t> processedDeaths;
 inline std::vector<Launch> launches;
 inline std::unordered_map<RE::TESFormID, RE::ObjectRefHandle> midgetHandles;
@@ -117,22 +120,22 @@ inline std::optional<std::string> archetype(RE::Actor& actor) {
     if (!npc || !data || npc->IsUnique()) {
         return {};
     }
+    // Factions can include turrets, robots, vehicles and power armor.
+    if (!actor.race) return {};
+    const auto race = actor.race->GetFormID();
+    auto editor = actor.race->formEditorID.c_str();
+    std::string id(editor ? editor : "");
+    std::transform(id.begin(), id.end(), id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (id.find("behemoth") != std::string::npos || id.find("child") != std::string::npos ||
+        id.find("powerarmor") != std::string::npos) return {};
+    if (race == 0x1A009 || id.find("supermutant") != std::string::npos) return "Super Mutant";
+    if (race == 0x6B4EC || race == 0xA96BF || id.find("feralghoul") != std::string::npos) return "Feral Ghoul";
+    if (race == 0x10BD65 || race == 0xE8D09 || id.find("synthgen") != std::string::npos) return "Synth";
+    if (race != 0x13746 && id != "humanrace" && id != "ghoulrace") return {};
     for (const auto& known : knownFactions) {
         auto faction = data->LookupForm<RE::TESFaction>(known.id, known.plugin);
-        if (!faction) continue;
-        for (const auto& entry : npc->factions) {
-            if (entry.faction == faction && entry.rank >= 0) return known.label;
-        }
-    }
-    // Races keep their editor IDs, which also covers modded NPCs using them.
-    if (auto race = actor.race) {
-        std::string id(race->formEditorID.c_str());
-        std::transform(id.begin(), id.end(), id.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (id.find("behemoth") != std::string::npos) return {};
-        if (id.find("supermutant") != std::string::npos) return "Super Mutant";
-        if (id.find("feralghoul") != std::string::npos) return "Feral Ghoul";
-        if (id.find("synthgen") != std::string::npos) return "Synth";
+        if (faction && actor.IsInFaction(faction)) return known.label;
     }
     return {};
 }
@@ -148,21 +151,22 @@ inline bool sharesSpace(const RE::TESObjectREFR& a, const RE::TESObjectREFR& b) 
     if (ac->IsInterior() || bc->IsInterior()) return ac == bc;
     return ac->worldSpace == bc->worldSpace;
 }
-inline bool hostileCandidate(RE::Actor& actor, RE::Actor* player, std::string* label = nullptr) {
-    if (!player || &actor == player || actor.IsDead(false) || actor.IsDeleted() || actor.IsDisabled() ||
-        !actor.GetParentCell() || !actor.GetHostileToActor(player)) {
-        return false;
-    }
-    auto type = archetype(actor);
-    if (!type) return false;
-    if (label) *label = *type;
-    return true;
+inline bool ready(RE::Actor& actor, RE::Actor& player) {
+    if (&actor == &player || actor.IsDeleted() || actor.IsDisabled() || actor.IsDead(false) ||
+        !sharesSpace(actor, player) || !actor.Get3D() || !actor.movementController ||
+        actor.knockState || actor.inSyncAnim || actor.inWrongProcessLevel || actor.IsSwimming() ||
+        actor.DoGetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return false;
+    auto process = actor.currentProcess;
+    return process && process->high && process->middleHigh && process->middleHigh->charController;
 }
 inline void enforcePhysical(RE::Actor& actor) {
-    actor.SetScale(0.20f);
-    if (auto speed = RE::TESForm::GetFormByEditorID<RE::ActorValueInfo>(RE::BSFixedString("SpeedMult"))) {
-        // Keep an existing saved midget at 2x without stacking another +100
-        // temporary modifier whenever the actor is streamed back in.
+    // SetScale resets actor physics. Only resize a newly selected, stable actor.
+    if (lootbeams::midget::shouldResize(actor.refScale, sizePercent)) {
+        actor.SetScale(static_cast<float>(sizePercent) / 100.f);
+    }
+    if (auto av = RE::ActorValue::GetSingleton(); av && av->speedMult) {
+        auto speed = av->speedMult;
+        // Avoid stacking with an existing temporary speed bonus.
         const float current = actor.GetModifier(RE::ACTOR_VALUE_MODIFIER::kTemporary, *speed);
         if (current < 100.f) {
             actor.ModActorValue(RE::ACTOR_VALUE_MODIFIER::kTemporary, *speed, 100.f - current);
@@ -175,9 +179,19 @@ inline void apply(RE::Actor& actor, const std::string& label, RE::PlayerCharacte
     }
     const auto display = std::string(namePrefix) + " - " + label;
     actor.extraList->SetOverrideName(display.c_str());
+    converted.insert(actor.GetFormID());
+    if (!namedMidget(actor)) {
+        REX::WARN("Loot Midget {:08X}: name override unconfirmed, skipping physical changes", actor.GetFormID());
+        return;
+    }
     midgetHandles.insert_or_assign(actor.GetFormID(), actor.GetHandle());
     pitchedVoiceSoundIDs.erase(actor.GetFormID());
+    const auto beforeScale = actor.refScale;
     enforcePhysical(actor);
+    REX::INFO("Loot Midget {:08X}: reference scale {}% -> {}%, 3D {}, controller {}",
+              actor.GetFormID(), beforeScale, actor.refScale, actor.Get3D() != nullptr,
+              actor.currentProcess && actor.currentProcess->middleHigh &&
+              actor.currentProcess->middleHigh->charController);
 
     const auto difficulty = static_cast<int>(player.GetDifficultyLevel());
     const auto multipliers = lootbeams::midget::difficultyMultipliers(difficulty);
@@ -526,6 +540,14 @@ inline bool dropMidgetPack(RE::Actor& actor) {
     }
     unsigned ordinal = 0;
     std::unordered_set<RE::TESFormID> used;
+    // Avoid even a random reward matching a weapon still on the corpse.
+    if (auto list = actor.inventoryList) {
+        RE::BSAutoReadLock lock(list->rwLock);
+        for (auto& item : list->data) {
+            if (item.object && item.object->IsWeapon()) used.insert(item.object->GetFormID());
+        }
+    }
+    const auto originalCount = used.size();
     std::vector<RE::TESAmmo*> gunAmmo;
     for (unsigned tier = 0; tier < lootbeams::midget::dropCounts.size(); ++tier) {
         for (unsigned i = 0; i < lootbeams::midget::dropCounts[tier]; ++i) {
@@ -562,7 +584,7 @@ inline bool dropMidgetPack(RE::Actor& actor) {
         const auto quantity = std::uniform_int_distribution<unsigned>(range.low, range.high)(randomEngine);
         dropStack(actor, ammo, quantity, nullptr, ordinal++);
     }
-    REX::INFO("Loot Midget {:08X}: {} tiered items and ammo dropped or attempted", actor.GetFormID(), used.size());
+    REX::INFO("Loot Midget {:08X}: {} tiered items and ammo dropped or attempted", actor.GetFormID(), used.size() - originalCount);
     return true;
 }
 inline void queueDeath(RE::ObjectRefHandle handle) {
@@ -573,36 +595,81 @@ inline void queueDeath(RE::ObjectRefHandle handle) {
     auto now = Clock::now();
     pendingDeaths.emplace(key, PendingDeath{handle, now + 750ms, now + 10s});
 }
-inline void onLoaded(RE::TESFormID id, bool loaded) {
-    if (!loaded || !id || !session.load()) return;
-    std::lock_guard lock(queueMutex);
-    if (loadedQueue.size() < 16384) loadedQueue.push_back(id);
+inline float distance(const RE::NiPoint3& a, const RE::NiPoint3& b) {
+    return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
-inline void seedLoadedActors() {
-    if (auto tes = RE::TES::GetSingleton()) {
-        tes->ForEachReference([](RE::TESObjectREFR* ref) {
-            if (ref && ref->As<RE::Actor>()) onLoaded(ref->GetFormID(), true);
-            return RE::BSContainer::ForEachResult::kContinue;
+inline void scanGroup(RE::PlayerCharacter& player, Clock::time_point now) {
+    auto processes = RE::ProcessLists::GetSingleton();
+    if (!processes) return;
+    std::vector<Candidate> group;
+    std::unordered_map<RE::TESFormID, Observation> current;
+    unsigned hostile = 0, stable = 0, grouped = 0;
+    // Snapshot actors before making changes that could affect the process list.
+    for (auto handle : processes->highActorHandles) {
+        auto actor = handle.get();
+        if (!actor || !ready(*actor, player)) continue;
+        const auto pos = actor->GetPosition();
+        if (distance(pos, player.GetPosition()) > 3800.f || !actor->GetHostileToActor(&player)) continue;
+        ++hostile;
+        auto label = archetype(*actor);
+        if (!label) continue;
+        const auto id = actor->GetFormID();
+        auto h = actor->GetHandle();
+        if (!h || current.contains(id)) continue;
+        Observation obs{h.get_handle(), reinterpret_cast<std::uintptr_t>(actor->Get3D()),
+                        reinterpret_cast<std::uintptr_t>(actor->currentProcess->middleHigh->charController.get()), now};
+        auto previous = observed.find(id);
+        if (previous != observed.end() && previous->second.handle == obs.handle &&
+            previous->second.root == obs.root && previous->second.controller == obs.controller) {
+            obs.since = previous->second.since;
+        }
+        current.emplace(id, obs);
+        if (namedMidget(*actor)) midgetHandles.insert_or_assign(id, h);
+        group.push_back({h, pos, std::move(*label)});
+    }
+    observed.swap(current);
+    for (const auto& candidate : group) {
+        auto ref = candidate.handle.get();
+        auto actor = ref ? ref->As<RE::Actor>() : nullptr;
+        if (!actor || distance(candidate.position, player.GetPosition()) > 2400.f) continue;
+        const auto id = actor->GetFormID();
+        const auto it = observed.find(id);
+        if (it == observed.end() || now - it->second.since < 1500ms) continue;
+        ++stable;
+        if (converted.contains(id) || midgetHandles.contains(id) || namedMidget(*actor)) continue;
+        const bool paired = std::any_of(group.begin(), group.end(), [&](const Candidate& other) {
+            return &candidate != &other &&
+                   distance(candidate.position, other.position) <= 1400.f;
         });
+        if (!paired) continue;
+        ++grouped;
+        if (!lootbeams::midget::spawnRoll(id, spawnChance) || !ready(*actor, player) ||
+            !actor->GetHostileToActor(&player)) continue;
+        apply(*actor, candidate.archetype, player);
+    }
+    if (debug && now >= nextReport) {
+        REX::INFO("Loot Midget scan: {} ready hostiles, {} eligible, {} stable in range, {} grouped candidates, {}%",
+                  hostile, group.size(), stable, grouped, spawnChance);
+        nextReport = now + 5s;
     }
 }
 inline void loadConfig(const settings::Values& values) {
     enabled = settings::number(values, "lootmidget:bLootMidgets", 0, 0, 1) != 0;
     spawnChance = static_cast<unsigned>(settings::number(values, "lootmidget:iLootMidgetChance", 5, 0, 100));
-    REX::INFO("Loot Midgets: {}, spawn chance {}%", enabled ? "enabled" : "disabled", spawnChance);
+    sizePercent = static_cast<unsigned>(settings::number(values, "lootmidget:iLootMidgetSize", 50, 20, 100));
+    debug = settings::number(values, "main:bDebugLog", 0, 0, 1) != 0;
+    observed.clear();
+    nextScan = nextReport = {};
+    REX::INFO("Loot Midgets: {}, spawn chance {}%, size {}%", enabled ? "enabled" : "disabled",
+              spawnChance, sizePercent);
 }
 inline void clear() {
     session = false;
     ++epoch;
-    {
-        std::lock_guard lock(queueMutex);
-        loadedQueue.clear();
-    }
-    candidates.clear();
+    observed.clear();
     pendingDeaths.clear();
-    attempted.clear();
-    hostiles.clear();
     processedDeaths.clear();
+    converted.clear();
     launches.clear();
     blessings.clear();
     midgetHandles.clear();
@@ -613,97 +680,15 @@ inline void begin(const settings::Values& values) {
     loadConfig(values);
     buildCatalog();
     session = true;
-    seedLoadedActors();
 }
 inline void tick() {
     if (!session) return;
     auto now = Clock::now();
     auto player = RE::PlayerCharacter::GetSingleton();
-    std::vector<RE::TESFormID> batch;
-    {
-        std::lock_guard lock(queueMutex);
-        batch.swap(loadedQueue);
-    }
-    if (enabled && player) {
-        unsigned budget = 96;
-        for (std::size_t index = 0; index < batch.size(); ++index) {
-            const auto id = batch[index];
-            auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
-            auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-            if (!actor) continue;
-            if (!budget) {
-                std::lock_guard lock(queueMutex);
-                loadedQueue.insert(loadedQueue.begin(), batch.begin() + index, batch.end());
-                break;
-            }
-            --budget;
-            if (namedMidget(*actor)) {
-                midgetHandles.insert_or_assign(id, actor->GetHandle());
-                pitchedVoiceSoundIDs.erase(id);
-                enforcePhysical(*actor);
-                hostiles.insert_or_assign(id, actor->GetHandle());
-                continue;
-            }
-            std::string label;
-            if (!hostileCandidate(*actor, player, &label)) continue;
-            hostiles.insert_or_assign(id, actor->GetHandle());
-            if (attempted.contains(id) || candidates.contains(id)) continue;
-            if (candidates.size() < 512) {
-                candidates.emplace(id, Candidate{actor->GetHandle(), std::move(label), now + 1500ms, now + 9s});
-            }
-        }
-        for (auto it = candidates.begin(); it != candidates.end();) {
-            auto ref = it->second.handle.get();
-            auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-            if (!actor || actor->IsDeleted() || actor->IsDisabled() || actor->IsDead(false) ||
-                !actor->GetParentCell()) {
-                it = candidates.erase(it);
-                continue;
-            }
-            if (!sharesSpace(*actor, *player) ||
-                std::hypot(actor->GetPosition().x - player->GetPosition().x,
-                           actor->GetPosition().y - player->GetPosition().y,
-                           actor->GetPosition().z - player->GetPosition().z) > 2400.f) {
-                // Not in range yet: check again later, with a fresh group-wait window.
-                it->second.due = now + 500ms;
-                it->second.expires = now + 9s;
-                ++it;
-                continue;
-            }
-            if (now < it->second.due) {
-                ++it;
-                continue;
-            }
-            unsigned nearby = 0;
-            for (const auto& [otherID, otherHandle] : hostiles) {
-                auto otherRef = otherHandle.get();
-                auto other = otherRef ? otherRef->As<RE::Actor>() : nullptr;
-                if (!other || !sharesSpace(*actor, *other) || other->IsDead(false) ||
-                    other->IsDeleted() || other->IsDisabled() ||
-                    !other->GetHostileToActor(player)) {
-                    continue;
-                }
-                if (std::hypot(actor->GetPosition().x - other->GetPosition().x,
-                               actor->GetPosition().y - other->GetPosition().y,
-                               actor->GetPosition().z - other->GetPosition().z) <= 1400.f) {
-                    ++nearby;
-                }
-            }
-            const auto id = it->first;
-            if (nearby < 2 && now < it->second.expires) {
-                it->second.due = now + 500ms;
-                ++it;
-                continue;
-            }
-            const auto label = it->second.archetype;
-            // A fixed roll per actor: reloading a save cannot reroll it.
-            const bool chosen = lootbeams::midget::spawnRoll(id, spawnChance);
-            attempted.insert(id);
-            it = candidates.erase(it);
-            if (nearby >= 2 && chosen) {
-                apply(*actor, label, *player);
-            }
-        }
+    if (enabled && player && now >= nextScan) {
+        if (now > nextScan + 2s) observed.clear();
+        nextScan = now + 750ms;
+        scanGroup(*player, now);
     }
     for (auto it = pendingDeaths.begin(); it != pendingDeaths.end();) {
         if (now >= it->second.expires) {

@@ -32,7 +32,7 @@ for ctl in cfg["content"] + [c for page in cfg["pages"] for c in page["content"]
         assert val in (0, 1)
     else:
         raise AssertionError(ctl)
-assert len(seen) == 30
+assert len(seen) == 31
 assert legacy.getint("Main", "bDebugLog") == 0
 assert defaults.getint("Main", "iHeightPercent") == 75
 assert defaults.getint("Main", "iWidthPercent") == 90
@@ -40,6 +40,9 @@ assert defaults.getint("Main", "iColorPalette") == 0
 assert defaults.getint("DeathDrops", "bDropEnemyWeapons") == 0
 assert defaults.getint("LootMidget", "bLootMidgets") == 0
 assert defaults.getint("LootMidget", "iLootMidgetChance") == 5
+assert defaults.getint("LootMidget", "iLootMidgetSize") == 50
+midget_size = next(c for c in cfg["pages"][1]["content"] if c.get("id") == "iLootMidgetSize:LootMidget")
+assert (midget_size["valueOptions"]["min"], midget_size["valueOptions"]["max"]) == (20, 100)
 midget_chance = next(c for c in cfg["pages"][1]["content"] if c.get("id") == "iLootMidgetChance:LootMidget")
 assert midget_chance["valueOptions"]["min"] == 0
 assert midget_chance["valueOptions"]["max"] == 100
