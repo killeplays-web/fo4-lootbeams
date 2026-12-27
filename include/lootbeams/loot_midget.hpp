@@ -41,19 +41,21 @@ constexpr DifficultyMultipliers difficultyMultipliers(int difficulty) {
 constexpr bool shouldResize(unsigned current, unsigned requested) {
     return requested >= 20 && requested < 100 && current != requested;
 }
-// Loot container categories, matched on the model path so game language does not matter.
-enum class Source : unsigned { dresser, ammo, trash, mailbox, other };
-inline constexpr unsigned sourceCount = 5;
-inline Source sourceFor(std::string_view modelPath) {
-    std::string path(modelPath);
-    for (auto& c : path) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    const auto has = [&](const char* word) { return path.find(word) != std::string::npos; };
-    if (has("mailbox") || has("postbox")) return Source::mailbox;
-    if (has("trash") || has("garbage") || has("dumpster") || has("wastebasket")) return Source::trash;
-    if (has("ammo")) return Source::ammo;
-    if (has("dresser") || has("cabinet") || has("desk") || has("wardrobe")) return Source::dresser;
-    return Source::other;
+// Encounter chance is shared by all templates in a faction/race family.
+enum class EnemyCategory : unsigned {
+    raider, gunner, brotherhood, synth, superMutant, feralGhoul, dlc, count
+};
+inline constexpr unsigned enemyCategoryCount = static_cast<unsigned>(EnemyCategory::count);
+inline constexpr std::array<const char*, enemyCategoryCount> enemyCategoryNames{
+    "Raider", "Gunner", "Brotherhood", "Synth", "Super Mutant", "Feral Ghoul", "DLC humanoid"
+};
+constexpr unsigned categoryFor(std::string_view label) {
+    if (label == "Raider") return static_cast<unsigned>(EnemyCategory::raider);
+    if (label == "Gunner") return static_cast<unsigned>(EnemyCategory::gunner);
+    if (label == "Brotherhood") return static_cast<unsigned>(EnemyCategory::brotherhood);
+    if (label == "Synth") return static_cast<unsigned>(EnemyCategory::synth);
+    if (label == "Super Mutant") return static_cast<unsigned>(EnemyCategory::superMutant);
+    if (label == "Feral Ghoul") return static_cast<unsigned>(EnemyCategory::feralGhoul);
+    return static_cast<unsigned>(EnemyCategory::dlc);
 }
 }  // namespace lootbeams::midget

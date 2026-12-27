@@ -28,33 +28,29 @@ int main() {
     expect(checkSpawn(true,true,model.stable,13.5f) == SpawnCheck::publish);
     model = {};
     expect(checkSpawn(true,true,model.stable,spawnTimeout) != SpawnCheck::publish);
-    Ledger l;
-    unsigned calls = 0;
-    auto draw = [&](unsigned chance) { ++calls; return chance == 100; };
-    expect(!l.prepare(1,0,draw) && !calls);
-    expect(l.prepare(1,100,draw) && l.prepare(1,10,draw) && calls == 1);
-    expect(!l.prepare(2,1,draw) && !l.prepare(2,100,draw) && calls == 2);
-    auto saved = l;
-    expect(saved.consume(1,100,draw) && !saved.consume(1,100,draw));
-    expect(!saved.consume(2,100,draw) && saved.opened.contains(2) && calls == 2);
-    expect(saved.consume(3,100,draw) && calls == 3);
-    expect(saved.rolls.empty());
-    expect(saved.reset(1) && !saved.reset(1));
-    expect(!saved.consume(2,100,draw));  // unrelated source is still consumed
-    expect(saved.consume(1,100,draw) && calls == 4);
-    expect(l.reset(1) && l.reset(2));    // untouched win and miss
-    expect(!l.prepare(1,1,draw) && l.prepare(2,100,draw) && calls == 6);
-    auto reload = l;
-    expect(!reload.prepare(1,100,draw) && reload.prepare(2,1,draw) && calls == 6);
-    Point box{0,0,0}, player{200,0,0};
+    std::vector<Member> members{
+        {1,0,{0,0,0}}, {2,0,{200,0,0}}, {3,1,{220,0,0}},
+        {4,0,{700,0,0}}, {5,0,{900,0,0}}
+    };
+    auto groups = clusterMembers(members,300.f);
+    expect(groups.size() == 3);
+    expect(groups[0].size() == 2 && groups[1].size() == 1 && groups[2].size() == 2);
+    // Grouping is transitive but never crosses encounter-family categories.
+    members[3].position = {450,0,0};
+    groups = clusterMembers(members,300.f);
+    expect(groups.size() == 3 && groups[0].size() == 3);
+    members[4].position.x = std::numeric_limits<float>::quiet_NaN();
+    groups = clusterMembers(members,300.f);
+    expect(groups.size() == 2);
+    Point box{0,0,0}, player{300,0,0};
     auto flat = [](Point,Point){return std::optional<float>(0);};
     auto open = [](Point,Point){return true;};
     auto freeSpot = [](Point){return true;};
     auto p = candidate(box,player,0);
-    expect(p.x == 104 && p.y == 0);
+    expect(p.x == 168 && p.y == 0);
     for (unsigned i=0; i<attempts; ++i) {
         float r = range(candidate(box,player,i),box);
-        expect(r>=80 && r<=180);
+        expect(r>=140 && r<=260);
     }
     expect(validate(p,box,player,true,flat,open,freeSpot)->z == 4);
     expect(!validate(p,box,p,true,flat,open,freeSpot));
@@ -64,7 +60,7 @@ int main() {
     expect(!validate(p,box,player,true,gap,open,freeSpot));
     auto ledge = [](Point a,Point)->std::optional<float>{return a.y>20 ? -20.f : 0.f;};
     expect(!validate(p,box,player,true,ledge,open,freeSpot));
-    expect(!validate(p,box,{200,0,120},true,flat,open,freeSpot));
+    expect(!validate(p,box,{300,0,120},true,flat,open,freeSpot));
     p.x = std::numeric_limits<float>::quiet_NaN();
     expect(!validate(p,box,player,true,flat,open,freeSpot));
     for (unsigned i=0;i<24;++i) {

@@ -13,10 +13,17 @@ int main() {
     check(difficultyMultipliers(99).health == 1.00f && difficultyMultipliers(99).damage == 1.00f);
     check(shouldResize(100, 50) && shouldResize(100, 20));
     check(!shouldResize(50, 50) && !shouldResize(85, 100) && !shouldResize(100, 0));
-    check(sourceFor("SetDressing\\Furniture\\Dresser01.nif") == Source::dresser);
-    check(sourceFor("Containers\\AmmoBox01.nif") == Source::ammo);
-    check(sourceFor("Containers\\TrashCan01.nif") == Source::trash);
-    check(sourceFor("Containers\\MailBox01.nif") == Source::mailbox);
-    check(sourceFor("Containers\\Safe01.nif") == Source::other);
-    check(sourceFor("") == Source::other);
+    check(enemyCategoryCount == 7);
+    check(categoryFor("Raider") == 0);
+    check(categoryFor("Gunner") == 1);
+    check(categoryFor("Brotherhood") == 2);
+    check(categoryFor("Synth") == 3);
+    check(categoryFor("Super Mutant") == 4);
+    check(categoryFor("Feral Ghoul") == 5);
+    check(categoryFor("Disciple") == 6);
+    check(categoryFor("Operator") == 6);
+    check(categoryFor("Pack") == 6);
+    check(categoryFor("Rust Devil") == 6);
+    check(categoryFor("Children of Atom") == 6);
+    check(categoryFor("Forged") == 6);
 }

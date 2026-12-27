@@ -279,16 +279,16 @@
         {
           "id": "bLootMidgets:LootMidget",
           "text": "Enable Loot Midgets",
-          "help": "Prepare encounters nearby. Opening a container or taking an item can reveal a Loot Midget beside it. Sources roll again when reset.",
+          "help": "Scan nearby hostile enemy groups. Each eligible group gets one chance to spawn an additional hostile Loot Midget. Existing enemies are not converted or resized.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
         },
         {
-          "id": "iChanceDresser:LootMidget",
-          "text": "Dressers, desks and cabinets (%)",
-          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "id": "iChanceRaider:LootMidget",
+          "text": "Raiders encounter chance (%)",
+          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -298,9 +298,9 @@
           }
         },
         {
-          "id": "iChanceAmmo:LootMidget",
-          "text": "Ammo boxes (%)",
-          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "id": "iChanceGunner:LootMidget",
+          "text": "Gunners encounter chance (%)",
+          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -310,9 +310,9 @@
           }
         },
         {
-          "id": "iChanceTrash:LootMidget",
-          "text": "Trash cans and dumpsters (%)",
-          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "id": "iChanceBrotherhood:LootMidget",
+          "text": "Brotherhood of Steel encounter chance (%)",
+          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -322,9 +322,9 @@
           }
         },
         {
-          "id": "iChanceMailbox:LootMidget",
-          "text": "Mailboxes (%)",
-          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "id": "iChanceSynth:LootMidget",
+          "text": "Synths encounter chance (%)",
+          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -334,9 +334,33 @@
           }
         },
         {
-          "id": "iChanceOther:LootMidget",
-          "text": "Other containers (%)",
-          "help": "Chance for new rolls. Existing rolls persist until the source resets. 0 disables this category.",
+          "id": "iChanceSuperMutant:LootMidget",
+          "text": "Super Mutants encounter chance (%)",
+          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceFeralGhoul:LootMidget",
+          "text": "Feral Ghouls encounter chance (%)",
+          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceDLC:LootMidget",
+          "text": "DLC humanoid groups encounter chance (%)",
+          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -357,7 +381,7 @@
         {
           "id": "iLootMidgetSize:LootMidget",
           "text": "New Loot Midget size (%)",
-          "help": "Applies to new conversions only. Choose 100 to leave actor scale and physics alone. Very small sizes may cause movement issues.",
+          "help": "Applies only to newly spawned Loot Midgets. Default 20%. Set to 100% to leave the selected NPC template's scale unchanged.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",

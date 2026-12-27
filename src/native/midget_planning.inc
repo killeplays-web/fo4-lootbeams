@@ -1,162 +1,169 @@
-// Main-thread work only. Until looting, plans contain data and no live actors.
+// Main-thread encounter detection. Spatial queries are throttled; the game thread
+// only inspects loaded references and never creates an actor during the scan.
 using Spot = encounter::Point;
 inline Spot point(RE::NiPoint3 p) { return {p.x,p.y,p.z}; }
 inline RE::NiPoint3 position(Spot p) { return {p.x,p.y,p.z}; }
-
-struct Plan {
-    RE::TESFormID id{};
-    SpawnBase base{};
-    std::optional<Spot> spot;
-    unsigned attempt{};
-    bool prepared{};
-};
+struct Plan { RE::TESFormID id{}; SpawnBase base{}; unsigned attempt{}; };
 inline std::vector<Plan> plans;
-inline std::vector<Plan> requested;
-inline std::vector<RE::TESFormID> nearby;
-inline Clock::time_point nextSurvey{};
-inline Spot surveyedAt{};
-inline RE::TESFormID surveyCell{};
-inline unsigned turn = 0;
-inline Clock::time_point nextSeed{};
-inline void clearPlans() {
-    plans.clear();
-    requested.clear();
-    nearby.clear();
-    surveyCell = 0;
-    nextSurvey = {};
-    turn = 0;
-}
-inline RE::TESObjectREFR* containerRef(RE::TESFormID id, RE::PlayerCharacter& player) {
-    if (!id || id >= 0xFF000000) return nullptr;
-    auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
-    if (!ref || ref->IsDeleted() || ref->IsDisabled() || !sharesSpace(*ref, player) ||
-        !ref->GetParentCell()->IsAttached()) return nullptr;
-    auto base = ref->GetObjectReference();
-    return base && base->As<RE::TESObjectCONT>() ? ref : nullptr;
-}
-inline bool locked(RE::TESObjectREFR& ref) {
-    auto lock = ref.GetLock();
-    return lock && (lock->flags & static_cast<std::uint8_t>(RE::REFR_LOCK::Flags::kLocked));
-}
-inline bool decide(RE::TESObjectREFR& ref, bool take) {
-    auto container = ref.GetObjectReference()->As<RE::TESObjectCONT>();
-    if (!take) {
-        std::lock_guard lock(openedMutex);
-        if (ledger.opened.contains(ref.GetFormID())) return false;
-        auto old = ledger.rolls.find(ref.GetFormID());
-        if (old != ledger.rolls.end() && !old->second) return false;
-    }
-    const auto model = container->GetModel();
-    const auto source = static_cast<unsigned>(midget::sourceFor(model ? model : ""));
-    const auto id = ref.GetFormID();
-    const auto chance = chances[source];
-    bool fresh, won;
-    {
-        std::lock_guard lock(openedMutex);
-        if (!chance || ledger.opened.contains(id)) return false;
-        fresh = !ledger.rolls.contains(id);
-        won = take ? ledger.consume(id, chance, roll) : ledger.prepare(id, chance, roll);
-    }
-    if (debug && (fresh || take)) {
-        REX::INFO("Loot Midget container {:08X}: {} model {}, source {}, {}",
-                  id, take ? "loot" : "pre-roll", model ? model : "", source, won ? "won" : "miss");
-    }
-    return won;
-}
-inline Plan makePlan(RE::TESFormID id) {
-    Plan plan{};
-    plan.id = id;
-    // A stable choice within a session, including re-entry after unloading.
-    const auto& group = spawnGroups[(std::uint64_t(id)*2654435761u) % spawnGroups.size()];
-    plan.base = group[((id ^ (id >> 16))*2246822519u) % group.size()];
-    return plan;
-}
-inline void survey(RE::PlayerCharacter& player, Clock::time_point now) {
-    const auto here = point(player.GetPosition());
-    const auto cell = player.GetParentCell()->GetFormID();
-    if (now < nextSurvey && cell == surveyCell) return;
-    nextSurvey = now + 500ms;
-    // Seed on cell changes and movement. No per-frame walk of world references.
-    if (cell != surveyCell || encounter::range(surveyedAt,here) > 192.f || now >= nextSeed) {
-        nextSeed = now + 8s;
-        surveyCell = cell;
-        surveyedAt = here;
-        nearby.clear();
-        if (auto tes = RE::TES::GetSingleton()) {
-            tes->ForEachReferenceInRange(player.GetPosition(), encounter::rollRange,
-                [](RE::TESObjectREFR* ref) {
-                    if (ref && ref->GetFormID() < 0xFF000000) {
-                        auto obj = ref->GetObjectReference();
-                        if (obj && obj->As<RE::TESObjectCONT>()) nearby.push_back(ref->GetFormID());
-                    }
-                    return RE::BSContainer::ForEachResult::kContinue;
-                });
-        }
-    }
-    std::erase_if(plans, [&](const Plan& plan) {
-        auto ref = containerRef(plan.id, player);
-        return !ref || encounter::range(point(ref->GetPosition()),here) > encounter::planRange;
-    });
-    for (auto& plan : plans) {
-        auto ref = containerRef(plan.id, player);
-        if (!ref || encounter::range(point(ref->GetPosition()),here) > encounter::prepareRange) {
-            plan.prepared = false;
-            plan.base = {};
-        }
-    }
-    if (spawnGroups.empty()) return;
-    unsigned prepared = 0;
-    for (const auto& plan : plans) if (plan.prepared) ++prepared;
-    for (auto id : nearby) {
-        auto ref = containerRef(id, player);
-        if (!ref) continue;
-        auto d = encounter::range(point(ref->GetPosition()),here);
-        if (d > encounter::rollRange || !decide(*ref,false) || d > encounter::planRange) continue;
-        auto it = std::find_if(plans.begin(), plans.end(), [id](auto& plan){return plan.id == id;});
-        if (it == plans.end()) {
-            if (plans.size() >= 64) continue;
-            plans.emplace_back();
-            it = plans.end()-1;
-            it->id = id;
-        }
-        if (d <= encounter::prepareRange && !it->prepared && prepared < encounter::maxPrepared) {
-            it->base = makePlan(id).base;
-            it->prepared = true;
-            ++prepared;
-            if (burst::enabled) (void)visual::model(4);
-        }
-    }
-}
+inline Clock::time_point nextScan{}, nextScanReport{}, nextCatalogRetry{};
+inline bool catalogWarningIssued = false;
+inline void clearPlans() { plans.clear(); nextScan = {}; nextScanReport = {}; }
+inline std::unordered_set<RE::TESFormID> resetIDs;
+inline std::atomic_bool resetsPending{false};
 inline void flushResets() {
     if (!resetsPending.exchange(false)) return;
     std::unordered_set<RE::TESFormID> ids;
     {
-        std::lock_guard lock(openedMutex);
+        std::lock_guard lock(visitedMutex);
         ids.swap(resetIDs);
     }
-    auto reset = [&](const Plan& p){return ids.contains(p.id);};
-    std::erase_if(plans,reset);
-    std::erase_if(requested,reset);
-    nextSurvey = {};
-    surveyCell = 0;
-    if (debug) REX::INFO("Loot Midget: {} reset sources eligible again", ids.size());
+    std::erase_if(plans, [&](const Plan& plan) { return ids.contains(plan.id); });
+    if (debug) REX::INFO("Loot Midget: {} reset NPC references cleared from encounter plans", ids.size());
 }
-inline void onContainer(RE::TESFormID id) {
-    flushResets();
-    if (!session || !enabled || spawnGroups.empty()) return;
-    auto player = RE::PlayerCharacter::GetSingleton();
-    auto ref = player ? containerRef(id,*player) : nullptr;
-    if (!ref || locked(*ref) || encounter::range(point(ref->GetPosition()),point(player->GetPosition())) >
-        encounter::prepareRange || !decide(*ref,true)) return;
-    auto plan = makePlan(id);
-    auto it = std::find_if(plans.begin(), plans.end(), [id](auto& p){return p.id == id;});
-    if (it != plans.end()) {
-        if (it->prepared) plan.base = it->base;
-        plan.spot = it->spot;
-        plans.erase(it);
+struct EnemyMember { std::string label; unsigned category{}; };
+inline std::optional<std::string> enemyLabel(RE::Actor& actor) {
+    auto npc = actor.GetNPC();
+    if (!npc || actor.IsChild()) return {};
+    auto label = raceLabel(npc->formRace);
+    if (!label) return {};
+    if (!label->empty()) return label;
+    auto data = RE::TESDataHandler::GetSingleton();
+    if (!data) return {};
+    for (const auto& known : knownFactions) {
+        auto faction = data->LookupForm<RE::TESFaction>(known.id, known.plugin);
+        if (faction && actor.IsInFaction(faction)) return std::string(known.label);
     }
-    if (requested.size() < 8) requested.push_back(std::move(plan));
-    else REX::WARN("Loot Midget {:08X}: queue full, skipping encounter", id);
+    return {};
+}
+inline RE::Actor* encounterActor(RE::TESFormID id, RE::PlayerCharacter& player) {
+    if (!id) return nullptr;
+    auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
+    auto actor = ref ? ref->As<RE::Actor>() : nullptr;
+    auto cell = actor ? actor->GetParentCell() : nullptr;
+    if (!actor || actor->GetFormID() != id || actor->IsDeleted() || actor->IsDisabled() ||
+        actor->IsDead(false) || actor == &player || !cell || !cell->IsAttached() ||
+        !sharesSpace(*actor, player)) return nullptr;
+    return actor;
+}
+inline bool initializingMidget(RE::TESFormID id) {
+    if (std::any_of(spawns.begin(), spawns.end(), [id](const Spawn& spawn) { return spawn.id == id; })) {
+        return true;
+    }
+    std::lock_guard lock(visitedMutex);
+    return unverified.contains(id);
+}
+inline Plan makePlan(RE::TESFormID id, const std::string& label) {
+    Plan plan{};
+    plan.id = id;
+    auto group = std::find_if(spawnGroups.begin(), spawnGroups.end(), [&](const auto& bases) {
+        return !bases.empty() && bases.front().label == label;
+    });
+    if (group == spawnGroups.end() || group->empty()) return plan;
+    const auto hash = (std::uint64_t(id) ^ (std::uint64_t(id) >> 16)) * 2246822519u;
+    plan.base = (*group)[hash % group->size()];
+    return plan;
+}
+inline void scanEncounters(RE::PlayerCharacter& player, Clock::time_point now) {
+    if (now < nextScan) return;
+    nextScan = now + 750ms;
+    std::vector<EnemyMember> enemies;
+    std::vector<encounter::Member> members;
+    enemies.reserve(96);
+    members.reserve(96);
+    unsigned nearbyReferences = 0;
+    if (auto tes = RE::TES::GetSingleton()) {
+        tes->ForEachReferenceInRange(player.GetPosition(), encounter::rollRange,
+            [&](RE::TESObjectREFR* ref) {
+                if (!ref) return RE::BSContainer::ForEachResult::kContinue;
+                ++nearbyReferences;
+                auto actor = ref->As<RE::Actor>();
+                if (!actor || actor == &player || actor->IsDeleted() || actor->IsDisabled() ||
+                    actor->IsDead(false) || namedMidget(*actor) || initializingMidget(actor->GetFormID())) {
+                    return RE::BSContainer::ForEachResult::kContinue;
+                }
+                auto cell = actor->GetParentCell();
+                if (!cell || !cell->IsAttached() || !sharesSpace(*actor, player) ||
+                    !actor->GetHostileToActor(&player)) return RE::BSContainer::ForEachResult::kContinue;
+                auto npc = actor->GetNPC();
+                if (!npc || npc->IsUnique() || npc->IsEssential() || npc->IsProtected() ||
+                    npc->IsGhost() || npc->IsInvulnerable()) return RE::BSContainer::ForEachResult::kContinue;
+                auto label = enemyLabel(*actor);
+                if (!label) return RE::BSContainer::ForEachResult::kContinue;
+                const auto id = actor->GetFormID();
+                if (!id) return RE::BSContainer::ForEachResult::kContinue;
+                const auto category = lootbeams::midget::categoryFor(*label);
+                enemies.push_back({*label, category});
+                members.push_back({id, category, point(actor->GetPosition())});
+                return RE::BSContainer::ForEachResult::kContinue;
+            });
+    }
+    const auto groups = encounter::clusterMembers(members);
+    unsigned eligibleGroups = 0, previouslySeen = 0, wins = 0;
+    const auto playerPosition = point(player.GetPosition());
+    for (const auto& group : groups) {
+        if (group.empty()) continue;
+        std::size_t anchorIndex = group.front();
+        float nearest = std::numeric_limits<float>::max();
+        for (auto index : group) {
+            const auto distance = encounter::range(members[index].position, playerPosition);
+            if (distance < nearest ||
+                (distance == nearest && members[index].id < members[anchorIndex].id)) {
+                nearest = distance;
+                anchorIndex = index;
+            }
+        }
+        if (nearest > encounter::planRange) continue;
+        const auto label = enemies[anchorIndex].label;
+        const auto chance = chances[enemies[anchorIndex].category];
+        if (!chance || plans.size() >= 32) continue;
+        std::vector<RE::TESFormID> ids;
+        ids.reserve(group.size());
+        bool seen = false;
+        bool capacityExceeded = false;
+        for (auto index : group) ids.push_back(members[index].id);
+        {
+            std::lock_guard lock(visitedMutex);
+            for (auto id : ids) if (triedActors.contains(id)) { seen = true; break; }
+            if (seen) {
+                for (auto id : ids) {
+                    if (triedActors.size() >= encounter::maxRememberedActors) break;
+                    triedActors.insert(id);
+                }
+            } else if (triedActors.size() + ids.size() > encounter::maxRememberedActors) {
+                capacityExceeded = true;
+            }
+        }
+        if (seen) { ++previouslySeen; continue; }
+        if (capacityExceeded) {
+            if (debug) REX::WARN("Loot Midget: encounter ledger reached its 65,536-reference safety limit");
+            continue;
+        }
+        const bool won = roll(chance);
+        {
+            std::lock_guard lock(visitedMutex);
+            for (auto id : ids) triedActors.insert(id);
+        }
+        ++eligibleGroups;
+        if (debug) {
+            REX::INFO("Loot Midget encounter: {} hostiles, family {}, chance {}%, {} (anchor {:08X})",
+                      ids.size(), label, chance, won ? "won" : "miss", members[anchorIndex].id);
+        }
+        if (!won) continue;
+        auto plan = makePlan(members[anchorIndex].id, label);
+        if (!plan.base.npc) {
+            REX::WARN("Loot Midget encounter {:08X}: no NPC template for family {}; no actor spawned",
+                      plan.id, label);
+            continue;
+        }
+        plans.push_back(std::move(plan));
+        ++wins;
+    }
+    if (debug && (!nextScanReport.time_since_epoch().count() || now >= nextScanReport)) {
+        nextScanReport = now + 10s;
+        REX::INFO("Loot Midget scan: {} nearby refs, {} hostile candidates, {} eligible group rolls, "
+                  "{} already-seen groups, {} wins, {} queued",
+                  nearbyReferences, enemies.size(), eligibleGroups, previouslySeen, wins, plans.size());
+    }
 }
 
 // The cell pick returns a scene node, which can be null for terrain. Use
@@ -267,7 +274,7 @@ inline void release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const P
         return;
     }
     {
-        std::lock_guard lock(openedMutex);
+        std::lock_guard lock(visitedMutex);
         unverified[id] = target;
     }
     spawns.push_back({handle,id,target,spot,plan.base.label});
@@ -349,7 +356,7 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
         }
         if (failure && actor) discard(*actor,it->id,failure);
         {
-            std::lock_guard lock(openedMutex);
+            std::lock_guard lock(visitedMutex);
             unverified.erase(it->id);
         }
         it = spawns.erase(it);
@@ -358,42 +365,49 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
 inline void frame(RE::PlayerCharacter& player, float dt) {
     if (!session) return;
     flushResets();
-    tickSpawns(player,dt);
-    burst::tick(player,dt);
-    if (!enabled || spawnGroups.empty()) return;
-    survey(player,Clock::now());
-    // One position per frame, with an interaction always taking priority.
-    if (!requested.empty() && spawns.size() < encounter::maxPrepared) {
-        auto& plan = requested.front();
-        auto ref = containerRef(plan.id, player);
-        if (!ref || locked(*ref) ||
-            encounter::range(point(ref->GetPosition()),point(player.GetPosition())) > encounter::prepareRange) {
-            requested.erase(requested.begin());
-            return;
-        }
-        Spot candidate{};
-        if (plan.spot) {
-            candidate = *plan.spot;
-            plan.spot.reset();
-        } else {
-            candidate = encounter::candidate(point(ref->GetPosition()),point(player.GetPosition()),plan.attempt++);
-        }
-        if (auto result = probe(player,*ref,candidate,true)) {
-            release(player,*ref,plan,*result);
-            requested.erase(requested.begin());
-        } else if (plan.attempt >= encounter::attempts) {
-            REX::INFO("Loot Midget {:08X}: no safe position, skipping",plan.id);
-            requested.erase(requested.begin());
+    tickSpawns(player, dt);
+    burst::tick(player, dt);
+    if (!enabled) return;
+    const auto now = Clock::now();
+    if (spawnGroups.empty()) {
+        if (now >= nextCatalogRetry) {
+            nextCatalogRetry = now + 5s;
+            buildSpawnList();
+            if (spawnGroups.empty() && !catalogWarningIssued) {
+                REX::WARN("Loot Midgets enabled, but no eligible NPC templates are loaded; retrying catalog");
+                catalogWarningIssued = true;
+            } else if (!spawnGroups.empty()) {
+                catalogWarningIssued = false;
+                REX::INFO("Loot Midget template catalog ready: {} encounter families", spawnGroups.size());
+            }
         }
         return;
     }
-    for (unsigned n = 0; n < plans.size(); ++n) {
-        auto& plan = plans[turn++ % plans.size()];
-        if (plan.spot || plan.attempt >= encounter::attempts) continue;
-        auto ref = containerRef(plan.id,player);
-        if (!ref) continue;
-        auto p = encounter::candidate(point(ref->GetPosition()),point(player.GetPosition()),plan.attempt++);
-        plan.spot = probe(player,*ref,p,false);
-        break;
+    scanEncounters(player, now);
+    if (plans.empty() || spawns.size() >= encounter::maxPrepared) return;
+    for (auto it = plans.begin(); it != plans.end();) {
+        auto anchor = encounterActor(it->id, player);
+        if (!anchor) {
+            if (debug) REX::INFO("Loot Midget plan {:08X}: encounter anchor unloaded or no longer alive", it->id);
+            it = plans.erase(it);
+            continue;
+        }
+        const auto distance = encounter::range(point(anchor->GetPosition()), point(player.GetPosition()));
+        if (distance > encounter::planRange) {
+            it = plans.erase(it);
+            continue;
+        }
+        if (distance > encounter::prepareRange) { ++it; continue; }
+        const auto candidate = encounter::candidate(point(anchor->GetPosition()),
+                                                       point(player.GetPosition()), it->attempt++);
+        if (auto spot = probe(player, *anchor, candidate, true)) {
+            release(player, *anchor, *it, *spot);
+            plans.erase(it);
+        } else if (it->attempt >= encounter::attempts) {
+            REX::INFO("Loot Midget encounter {:08X}: no safe nearby position after {} probes; skipped",
+                      it->id, it->attempt);
+            plans.erase(it);
+        }
+        return;
     }
 }
