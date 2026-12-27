@@ -93,6 +93,11 @@ int main() {
     check(!split.reconcile({{gun, 1, false}}));
     check(!LiveHand{1, {{gun, 1, true}, {other, 1, true}}}.reconcile({{gun, 1, false}, {other, 1, false}}));
     check(!LiveHand{1, {{gun, 1, false}}}.reconcile({{gun, 1, false}}));
+    LiveHand duplicatedFlags{1, {{gun, 2, true}, {gun, 1, true}}};
+    auto merged = duplicatedFlags.reconcile({{gun, 3, true}});
+    check(merged && merged->keep && merged->available(merged->expected.front()) == 2);
+    check(merged->matches({{gun, 1, true}, {gun, 2, false}}));
+    check(!merged->matches({{gun, 3, false}}));
     DeathGuard switched;
     switched.hand = single;
     switched.remember(1, true);
