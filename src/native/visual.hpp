@@ -17,7 +17,6 @@
 
 namespace lootbeams::visual {
 using Clock = std::chrono::steady_clock;
-inline bool shineCompat = false;
 inline int lodPreset = 1;
 inline unsigned styleRevision = 0;
 inline unsigned maxBeams = 32, maxLights = 4, minTier = 0;
@@ -192,7 +191,7 @@ inline RE::NiNode* model(unsigned tier) {
                             shader->material->GetType() == RE::BSShaderMaterial::Type::kEffect) {
                             ++effects;
                             // Exact-runtime read-only inspection of BSEffectShaderMaterial
-                            // base texture NiPointer at +0x58, also used by Loot Shine.
+                            // base texture NiPointer at +0x58.
                             auto addr = reinterpret_cast<std::uintptr_t>(shader->material);
                             bool bound = *reinterpret_cast<void* const*>(addr + 0x58) != nullptr;
                             boundTextures += bound;
@@ -701,7 +700,6 @@ inline void setLight(Light& l, Key key, unsigned tier, RE::TESObjectREFR& item, 
         return;
     }
     pos.z += 7;
-    // Exact AE address-library ID previously used in sibling Loot Shine.
     // No renderer memory writes or hard-coded NiLight field offsets.
     using Move = void (*)(RE::TESObjectREFR*, std::uint32_t*, RE::TESObjectCELL*, RE::TESWorldSpace*,
                           RE::NiPoint3*, RE::NiPoint3*);

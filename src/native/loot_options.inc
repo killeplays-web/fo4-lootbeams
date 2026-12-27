@@ -24,7 +24,7 @@ Pickup identifyPickup(T& item) {
 }
 struct LootOptions {
     using Forms = std::unordered_set<RE::TESFormID>;
-    bool armor = false, ammo = false, onlyLegendary = false, sound = false, shine = false;
+    bool armor = false, ammo = false, onlyLegendary = false, sound = false;
     loot::RollThresholds thresholds;
     Forms blocked, collectibles;
     std::array<bool, static_cast<unsigned>(Pickup::none)> enabled{};
@@ -69,7 +69,6 @@ struct LootOptions {
                    on("main:bDrugs", 1)};
         onlyLegendary = on("main:bLegendaryOnly");
         sound = on("main:bLegendarySound");
-        shine = on("main:bLootShine") && F4SE::GetPluginInfo("LootShine") != nullptr;
         thresholds.seraph = settings::number(values, "main:iSeraphPercent", 25, 1, 199);
         thresholds.pearl = settings::number(values, "main:iPearlPercent", 50, 2, 200);
         readForms(values, "main:sblacklist", blocked);

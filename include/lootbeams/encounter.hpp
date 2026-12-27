@@ -3,19 +3,51 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstddef>
 #include <optional>
-#include <vector>
-#include <utility>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace lootbeams::encounter {
 using ID = std::uint32_t;
-constexpr float rollRange = 3000, planRange = 1500, prepareRange = 600;
-constexpr float groupRadius = 560.f;
-constexpr std::size_t maxRememberedActors = 65536;
+constexpr float prepareRange = 600;
 constexpr unsigned maxPrepared = 2, attempts = 12;
-struct Point { float x, y, z; };
-struct Member { ID id; unsigned category; std::uint32_t family; Point position; };
+
+enum class Trigger { quickLoot, lockChanged };
+constexpr bool eligible(Trigger trigger, bool locked, bool hasLock) {
+    return !locked && (trigger == Trigger::quickLoot || hasLock);
+}
+
+// A HUD refresh can repeat the same handle. Only the first unlocked
+// state on a new target is an opening. An empty or locked panel rearms it.
+constexpr bool hudOpened(ID previous, ID current) {
+    return current && previous != current;
+}
+
+// OPEN remains compatible with the original co-save. A stored roll belongs to
+// an untouched container. Preserve both outcomes, even when leaving the cell.
+struct Ledger {
+    std::unordered_set<ID> opened;
+    std::unordered_map<ID, bool> rolls;
+    bool reset(ID id) {
+        auto consumed = opened.erase(id);
+        auto prepared = rolls.erase(id);
+        return consumed || prepared;
+    }
+    template<class Roll>
+    bool prepare(ID id, unsigned chance, Roll random) {
+        if (!id || !chance || opened.contains(id)) return false;
+        if (auto i = rolls.find(id); i != rolls.end()) return i->second;
+        return rolls.emplace(id, random(chance)).first->second;
+    }
+    template<class Roll>
+    bool consume(ID id, unsigned chance, Roll random) {
+        if (!id || !chance || opened.contains(id)) return false;
+        bool won = prepare(id, chance, random);
+        rolls.erase(id);
+        opened.insert(id);
+        return won;
+    }
+};
 
 // A controller can exist several frames before the body is attached.
 constexpr float spawnTimeout = 15.f;
@@ -40,47 +72,19 @@ constexpr SpawnCheck checkSpawn(bool body, bool hostile, float stable, float age
     return body && !hostile ? SpawnCheck::notHostile : SpawnCheck::noBody;
 }
 
+struct Point { float x, y, z; };
 inline bool finite(Point p) {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
 }
 inline float range(Point a, Point b) {
     return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
-// Connected components of same-category hostiles. One roll is shared by each
-// group, rather than rolling separately for every member of a patrol.
-inline std::vector<std::vector<std::size_t>> clusterMembers(
-    const std::vector<Member>& members, float radius = groupRadius) {
-    std::vector<std::vector<std::size_t>> result;
-    if (members.empty() || !std::isfinite(radius) || radius <= 0.f) return result;
-    std::vector<bool> visited(members.size(), false);
-    const float radiusSquared = radius * radius;
-    for (std::size_t seed = 0; seed < members.size(); ++seed) {
-        if (visited[seed] || !members[seed].id || !finite(members[seed].position)) continue;
-        std::vector<std::size_t> group{seed};
-        visited[seed] = true;
-        for (std::size_t cursor = 0; cursor < group.size(); ++cursor) {
-            const auto current = group[cursor];
-            for (std::size_t candidate = 0; candidate < members.size(); ++candidate) {
-                if (visited[candidate] || members[candidate].category != members[current].category ||
-                    members[candidate].family != members[current].family || !members[candidate].id || !finite(members[candidate].position)) continue;
-                const auto a = members[current].position, b = members[candidate].position;
-                const float dx = a.x-b.x, dy = a.y-b.y, dz = a.z-b.z;
-                if (dx*dx + dy*dy + dz*dz <= radiusSquared) {
-                    visited[candidate] = true;
-                    group.push_back(candidate);
-                }
-            }
-        }
-        result.push_back(std::move(group));
-    }
-    return result;
-}
-inline Point candidate(Point anchor, Point player, unsigned n) {
-    // Place the extra actor clear of the encounter, favoring the player's side.
+inline Point candidate(Point box, Point player, unsigned n) {
+    // First probe on the player-facing side, then fan out around the box.
     constexpr float offsets[] = {0, .91f, -.91f, 1.57f, -1.57f, 3.14159265f};
-    float heading = std::atan2(player.y - anchor.y, player.x - anchor.x) + offsets[n % 6];
-    const float radius = n < 6 ? 168.f : 240.f;
-    return {anchor.x + radius * std::cos(heading), anchor.y + radius * std::sin(heading), anchor.z};
+    float heading = std::atan2(player.y - box.y, player.x - box.x) + offsets[n % 6];
+    float radius = n < 6 ? 104.f : 160.f;
+    return {box.x + radius * std::cos(heading), box.y + radius * std::sin(heading), box.z};
 }
 
 // Sample full-size actor clearance before enabling a reference. Do not rely
@@ -90,14 +94,16 @@ std::optional<Point> validate(Point p, Point box, Point player, bool final,
                               Floor floor, Clear clear, Free vacant) {
     if (!finite(p) || !finite(box) || !finite(player)) return {};
     const float radius = std::hypot(p.x - box.x, p.y - box.y);
-    if (radius < 140 || radius > 260) return {};
-    const float z = box.z;
+    if (radius < 80 || radius > 180) return {};
+    // Wall safes and boxes on shelves can have pivots well above the floor.
+    // Probe at foot height and still require a continuous walkable route.
+    const float z = final ? player.z : box.z;
     auto hit = floor(Point{p.x,p.y,z + 40}, Point{p.x,p.y,z - (final ? 36.f : 112.f)});
-    if (!hit || !std::isfinite(*hit) || (final && std::abs(*hit - box.z) > 28)) return {};
+    if (!hit || !std::isfinite(*hit) || (final && std::abs(*hit - z) > 28)) return {};
     p.z = *hit;
     if (std::abs(p.z - box.z) > 112 || !vacant(p)) return {};
     const float d = std::hypot(player.x - p.x, player.y - p.y);
-    if (d < 72 || (final && d > 600)) return {};
+    if (d < 72 || (final && d > 400)) return {};
     constexpr std::array<Point,5> footprint{{{0,0,0},{24,0,0},{-24,0,0},{0,24,0},{0,-24,0}}};
     for (auto v : footprint) {
         const float x = p.x + v.x, y = p.y + v.y;

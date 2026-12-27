@@ -279,16 +279,16 @@
         {
           "id": "bLootMidgets:LootMidget",
           "text": "Enable Loot Midgets",
-          "help": "Scan nearby hostile enemy groups. Each eligible group gets one chance to spawn an additional hostile Loot Midget. Existing enemies are not converted or resized.",
+          "help": "Spawn a hostile Loot Midget near an eligible container when QuickLoot appears or its lock is opened. No item pickup required.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
         },
         {
-          "id": "iChanceRaider:LootMidget",
-          "text": "Raiders encounter chance (%)",
-          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
+          "id": "iChanceDresser:LootMidget",
+          "text": "Dressers, desks and cabinets (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -298,9 +298,9 @@
           }
         },
         {
-          "id": "iChanceGunner:LootMidget",
-          "text": "Gunners encounter chance (%)",
-          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
+          "id": "iChanceAmmo:LootMidget",
+          "text": "Ammo boxes (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -310,9 +310,9 @@
           }
         },
         {
-          "id": "iChanceBrotherhood:LootMidget",
-          "text": "Brotherhood of Steel encounter chance (%)",
-          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
+          "id": "iChanceTrash:LootMidget",
+          "text": "Trash cans and dumpsters (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -322,9 +322,9 @@
           }
         },
         {
-          "id": "iChanceSynth:LootMidget",
-          "text": "Synths encounter chance (%)",
-          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
+          "id": "iChanceMailbox:LootMidget",
+          "text": "Mailboxes (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -334,45 +334,9 @@
           }
         },
         {
-          "id": "iChanceSuperMutant:LootMidget",
-          "text": "Super Mutants encounter chance (%)",
-          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
-          "type": "slider",
-          "valueOptions": {
-            "sourceType": "ModSettingInt",
-            "min": 0,
-            "max": 100,
-            "step": 1
-          }
-        },
-        {
-          "id": "iChanceFeralGhoul:LootMidget",
-          "text": "Feral Ghouls encounter chance (%)",
-          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
-          "type": "slider",
-          "valueOptions": {
-            "sourceType": "ModSettingInt",
-            "min": 0,
-            "max": 100,
-            "step": 1
-          }
-        },
-        {
-          "id": "iChanceDLC:LootMidget",
-          "text": "DLC humanoid groups encounter chance (%)",
-          "help": "Chance for a newly detected hostile group. One roll is shared by nearby group members, and wins and misses are saved to prevent duplicates. Set to 0 to disable.",
-          "type": "slider",
-          "valueOptions": {
-            "sourceType": "ModSettingInt",
-            "min": 0,
-            "max": 100,
-            "step": 1
-          }
-        },
-        {
-          "id": "iChanceRobots:LootMidget",
-          "text": "Robot encounter chance (%)",
-          "help": "Chance for newly detected hostile Assaultron and Major Gutsy groups. One roll is shared by nearby group members; wins and misses are remembered. Set to 0 to disable.",
+          "id": "iChanceOther:LootMidget",
+          "text": "Other containers (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -393,7 +357,7 @@
         {
           "id": "iLootMidgetSize:LootMidget",
           "text": "New Loot Midget size (%)",
-          "help": "Applies only to newly spawned Loot Midgets. Default 20%. Set to 100% to leave the selected NPC template's scale unchanged.",
+          "help": "Applies to new spawns only. Choose 100 to leave actor scale and physics alone. Very small sizes may cause movement issues.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
@@ -541,15 +505,6 @@
           "id": "bLegendarySound:Main",
           "text": "Legendary drop sound",
           "help": "Play the item pickup sound once for a new legendary drop when a sound is available.",
-          "type": "switcher",
-          "valueOptions": {
-            "sourceType": "ModSettingBool"
-          }
-        },
-        {
-          "id": "bLootShine:Main",
-          "text": "Loot Shine compatibility",
-          "help": "If LootShine is loaded, leave legendary lighting and sound to it. Beams remain visible.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"

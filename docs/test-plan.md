@@ -18,22 +18,18 @@ Use a separate save on Fallout 4 AE 1.11.240.
 - Toggle each category with loose pickups in view. Check Detour's catalog, Everyday Chef, Nuka-Boy bobbleheads, a recipe and a holo game. Ordinary notes, burnt magazines and loose weapon mods should stay dark.
 - Check Stimpaks and food share health red while Jet gets deep crimson. Try a plugin-relative sCollectibles entry and then blacklist it.
 - With Armor enabled, compare legendary items just below and at each threshold. Verify a normal upgrade alone never qualifies. Check pink and tall cyan remain in Legendary only, and collectibles have the same cyan with a shorter beam.
-- Switch palettes, enable Loot Shine, reload and pick up the items. Check for duplicate sound or lights, especially on promoted gear.
+- Switch palettes and toggle legendary sound and lights independently. Reload and pick up the items. Check that the selected settings still apply.
 
 ## Experimental Loot Midgets
-- Keep the MCM switch off by default; test with a separate save.
-- Enable debug logging. Set every enemy chance to 0 except Raiders at 100%. Enter a fresh hostile Raider encounter and approach within 600 units. Confirm the scanner reports nearby candidates, exactly one group roll, a queued placement and one created midget. Existing Raiders must remain unchanged.
-- Verify one roll per connected group, not per NPC. Let extra group members enter scan range after the first roll; they must join the saved group state without producing a second midget. A separate nearby group beyond the 560-unit clustering radius should receive its own roll.
-- Test isolated Raider, Gunner, Brotherhood, Synth, Super Mutant and Feral Ghoul encounters. Set one matching category to 100% at a time, others to 0%, and confirm the triggering group is correctly categorized.
-- Test Forged, Nuka-World Disciple/Operator/Pack, Rust Devil and Children of Atom encounters under the shared DLC humanoid chance. They must still be separate exact faction-family groups. Test both interiors and exteriors.
-- Test Assaultron and Major Gutsy groups using the new Robots chance. Include a lone Assaultron, a group of several Assaultrons, and a Major Gutsy. Confirm each receives one group roll and that other robot variants do not get misclassified as DLC humanoids.
-- With a chance win, verify that the spawned midget's faction/race family is selected uniformly from the full eligible template catalog, independently of the faction that triggered the roll. Repeated tests should not weight a family merely because it has more NPC base records. Confirm the NPC template is randomly selected from the chosen family.
+
+- Enable the feature and debug logging. Check registration of the HUD, lock-change and reset listeners. Set one category at a time to 100% and the others to 0%. Try a fresh dresser, ammo box, trash can, mailbox and safe.
+- Approach nearby enemies, loot a corpse and unlock a door. None should trigger a roll. Aim at an eligible unlocked container. QuickLoot alone should trigger once, before any transfer. Repeat with an owned container in stealing mode.
+- Inspect a locked safe, fail a pick and cancel. Confirm zero rolls. Successfully unlock it and check for a single roll even when QuickLoot appears immediately afterward. Repeat with a key. Locking a container must never trigger a roll.
+- Scroll, take an item, reopen, change the chance and reload a save made after the roll. Confirm one logged result per reference, including a miss. Verify two different references of the same base roll independently and a real container reset permits another roll.
+- Check a raised wall safe, a tight interior, an elevated walkway, blocked ground and an occupied doorway. Expect one nearby actor or a logged skip. Ensure a failed placement never creates a second actor.
+- Confirm no existing enemy changes size, gear or faction. The new NPC should have a visible body, be hostile to the player and cause no faction penalty when killed. Check humanoids, feral ghouls, Assaultrons and Major Gutsies.
 - For weapon-capable humanoid templates, verify a random eligible ranged or melee weapon is added and equipped. Ranged weapons must also get ammunition compatible with the selected weapon. Feral Ghouls, Assaultrons and Major Gutsies must retain their native attacks and must not receive a human weapon. If the game rejects a weapon equip, the midget should still spawn and log that it continues unarmed.
-- Set all category chances to 0%, then 100%, and confirm 0 prevents fresh rolls and 100% guarantees fresh group wins. Previously considered NPC references must not reroll when a chance is changed.
-- Save and reload after both a winning and missed encounter. Revisit the area and confirm no duplicate roll or midget appears for the same NPC references. Confirm a genuinely reset NPC reference becomes eligible again.
-- Test groups across an elevated highway, a tight interior, an occupied doorway and a broken walkway. Expect safe placement or a logged skip; never accept a spawn embedded in geometry or directly on an existing actor.
-- Test the anchor dying or leaving the area before placement. The plan should be discarded safely, without changing unrelated actors.
-- Compare 20%, 50% and 100% size on fresh encounters. Verify stable movement, the temporary 2× speed bonus and one golden burst. Turn the burst off and test with beam particles on, then reverse both settings.
+- Compare 20%, 50% and 100% size on fresh containers. Verify stable movement, the temporary 2× speed bonus and one golden burst. Turn the burst off and test with beam particles on, then reverse both settings.
 - Verify the midget's active voice lines are pitched to 1.20×, including dialogue-menu lines, while ordinary NPC/player voices remain unchanged. Check line duration and lip-sync for drift.
 - On death, verify two Legendary, three Epic and three Rare drops mixed across guns, melee and armor, two ammo stacks, and random mods that fit each item.
 - Confirm each spawned item is an actual Actor::DropObject result, keeps weapon OMODs, lands in a spread pattern and receives a verified upward impulse where supported by its physics body.

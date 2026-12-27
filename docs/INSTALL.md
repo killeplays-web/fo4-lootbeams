@@ -40,7 +40,11 @@ Color reference for health, Seraph and Pearlescent is the [BL2 community rarity 
 
 To exclude base items, set sBlacklist under [Main] in Data/F4SE/Plugins/LootBeams.ini. For example, sBlacklist=MyMod.esp|000801,FE123AAA. Plugin-relative IDs survive load order changes.
 
-With Loot Shine compatibility enabled and LootShine loaded, Loot Beams leaves legendary lighting and sounds to Loot Shine. Beams remain visible.
+Loot Beams uses its own legendary sound and light settings. Disable overlapping effects in other mods if necessary.
+
+## Updating Loot Midgets
+
+Replace `Data/F4SE/Plugins/LootBeams.dll` and both files in `Data/MCM/Config/LootBeams/` (`config.json` and `settings.ini`). Merge the new container chances into `Data/F4SE/Plugins/LootBeams.ini` if using standalone settings. Keep your personal MCM settings. See [container triggers](loot-midgets.md).
 
 ## Enemy weapon drops
 

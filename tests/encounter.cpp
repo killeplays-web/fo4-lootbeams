@@ -28,39 +28,56 @@ int main() {
     expect(checkSpawn(true,true,model.stable,13.5f) == SpawnCheck::publish);
     model = {};
     expect(checkSpawn(true,true,model.stable,spawnTimeout) != SpawnCheck::publish);
-    std::vector<Member> members{
-        {1,0,10,{0,0,0}}, {2,0,10,{200,0,0}}, {3,1,11,{220,0,0}},
-        {4,0,10,{700,0,0}}, {5,0,10,{900,0,0}}
-    };
-    auto groups = clusterMembers(members,300.f);
-    expect(groups.size() == 3);
-    expect(groups[0].size() == 2 && groups[1].size() == 1 && groups[2].size() == 2);
-    // Grouping is transitive but never crosses encounter-family categories.
-    members[3].position = {450,0,0};
-    groups = clusterMembers(members,300.f);
-    expect(groups.size() == 3 && groups[0].size() == 3);
-    members[4].position.x = std::numeric_limits<float>::quiet_NaN();
-    groups = clusterMembers(members,300.f);
-    expect(groups.size() == 2);
-    std::vector<Member> dlcMembers{
-        {6,6,100,{0,0,0}}, {7,6,101,{8,0,0}}
-    };
-    expect(clusterMembers(dlcMembers).size() == 2); // Shared DLC chance, distinct faction families.
+    expect(!hudOpened(0,0) && hudOpened(0,4) && !hudOpened(4,4));
+    expect(hudOpened(4,5) && !hudOpened(4,0));
+    expect(!eligible(Trigger::quickLoot,true,true));
+    expect(!eligible(Trigger::lockChanged,true,true));
+    expect(!eligible(Trigger::lockChanged,false,false));
+    expect(eligible(Trigger::quickLoot,false,false));
+    expect(eligible(Trigger::lockChanged,false,true));
+    for (bool win : {true,false}) {
+        Ledger used;
+        unsigned calls = 0;
+        auto draw = [&](unsigned) { ++calls; return win; };
+        auto fire = [&](Trigger trigger, bool locked) {
+            return eligible(trigger, locked, true) && used.consume(42, 50, draw);
+        };
+        expect(!fire(Trigger::quickLoot,true) && !fire(Trigger::lockChanged,true));
+        expect(!used.consume(42,0,draw) && !calls);
+        expect(fire(Trigger::lockChanged,false) == win);
+        expect(!fire(Trigger::quickLoot,false) && !fire(Trigger::lockChanged,false) && calls == 1);
+        auto restored = used;
+        expect(!restored.consume(42,100,draw) && calls == 1);
+        expect(used.reset(42));
+        expect(fire(Trigger::quickLoot,false) == win);
+        expect(!fire(Trigger::lockChanged,false) && calls == 2);
+        expect(used.consume(43,100,draw) == win && calls == 3);
+    }
+    Ledger legacy;
+    legacy.rolls = {{10,true},{11,false}};
+    auto unexpected = [](unsigned) { std::abort(); return false; };
+    expect(legacy.consume(10,5,unexpected) && !legacy.consume(11,5,unexpected));
     Point box{0,0,0}, player{300,0,0};
     auto flat = [](Point,Point){return std::optional<float>(0);};
     auto open = [](Point,Point){return true;};
     auto freeSpot = [](Point){return true;};
     auto p = candidate(box,player,0);
-    expect(p.x == 168 && p.y == 0);
+    expect(p.x == 104 && p.y == 0);
     for (unsigned i=0; i<attempts; ++i) {
         float r = range(candidate(box,player,i),box);
-        expect(r>=140 && r<=260);
+        expect(r>=100 && r<=165);
     }
     expect(validate(p,box,player,true,flat,open,freeSpot)->z == 4);
+    auto floorAtZero = [](Point a,Point b) -> std::optional<float> {
+        if (a.z < 0 || b.z > 0) return {};
+        return 0;
+    };
+    Point wallSafe{0,0,86};
+    expect(bool(validate(candidate(wallSafe,player,0),wallSafe,player,true,floorAtZero,open,freeSpot)));
     expect(!validate(p,box,p,true,flat,open,freeSpot));
     expect(!validate(p,box,player,true,flat,open,[](Point){return false;}));
     expect(!validate(p,box,player,true,flat,[](Point,Point){return false;},freeSpot));
-    auto gap = [](Point a,Point)->std::optional<float>{if(a.x>130)return {};return 0;};
+    auto gap = [](Point a,Point)->std::optional<float>{if(a.x>120)return {};return 0;};
     expect(!validate(p,box,player,true,gap,open,freeSpot));
     auto ledge = [](Point a,Point)->std::optional<float>{return a.y>20 ? -20.f : 0.f;};
     expect(!validate(p,box,player,true,ledge,open,freeSpot));

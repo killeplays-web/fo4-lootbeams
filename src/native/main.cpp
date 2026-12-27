@@ -9,7 +9,8 @@
 #include <RE/N/NEW_REFR_DATA.h>
 #include <RE/P/PowerArmor.h>
 #include <RE/R/REFR_LOCK.h>
-#include <RE/T/TESActivateEvent.h>
+#include <RE/Q/QuickContainerMode.h>
+#include <RE/Q/QuickContainerStateEvent.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "lootbeams/loot.hpp"
@@ -179,7 +180,7 @@ void scan(Clock::time_point now) {
         Key key = handle.get_handle();
         auto event = fresh.find(key);
         auto dropped = event == fresh.end() ? now - 10s : event->second;
-        if (legendaryTier(rating->tier) && options.sound && !options.shine && event != fresh.end() &&
+        if (legendaryTier(rating->tier) && options.sound && event != fresh.end() &&
             now - dropped < 1s && sounded.insert(key).second) {
             soundDrop(obj, p);
         }
@@ -213,7 +214,6 @@ void applySettings(settings::Values values) {
     visual::loadConfig(currentSettings);
     options.load(currentSettings);
     lootmidget::loadConfig(currentSettings);
-    visual::shineCompat = options.shine;
 
     nextSelection = {};
     nextWorld = {};

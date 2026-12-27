@@ -1,17 +1,16 @@
 # Experimental Loot Midgets
 
-Loot Midgets are an opt-in **enemy encounter** variant. Keep the MCM switch off on a regular save until the feature has been tested in-game.
+Enable **Loot Midgets** in MCM on a test save. The switch is off by default. Dressers and cabinets, ammo containers, trash, mailboxes and other containers each start at 5%. Set a category to 0% to disable it.
 
-## Encounter detection and rolls
+## Container triggers
 
-- Enable **Loot Midgets** in MCM. Set independent 0–100% chances for Raiders, Gunners, Brotherhood of Steel, Synths, Super Mutants, Feral Ghouls, DLC humanoid groups and robots (Assaultrons and Major Gutsies). Each defaults to 5%; the default size is 20%.
-- The native scanner runs every 750 ms and queries loaded references within 3,000 game units. It keeps living, hostile, supported NPCs in the same loaded space, then clusters actors of the same exact faction/race family when connected within 560 units. Separate DLC factions share the DLC chance slider but remain separate encounters. Assaultron and Major Gutsy groups use the Robots chance slider. A lone eligible enemy is a valid one-member encounter.
-- A group gets **one roll**, not one roll per enemy. The nearest member anchors the decision and placement. A group is not rolled until its nearest member is within 1,500 units. A winning group is queued; once its anchor is within 600 units, the plugin tries one placement candidate per frame, with at most 12 full-size collision checks.
-- On a win, LootBeams spawns **one additional hostile NPC** beside the group, 168 or 240 units from the anchor. It does not convert, resize, remove or replace any existing enemy. After a group wins its chance roll, the spawned NPC’s faction/race family is selected uniformly from all eligible families, independently of the triggering group. A random NPC template is then picked from that family, so families with many base records do not receive extra weight. The spawned reference alone receives PlayerEnemyFaction and the cleared crime-faction override; the source encounter's factions and the player's standing are not edited.
-- The scanner ignores the player, already-named Loot Midgets, dead/disabled actors, unique/essential/protected/ghost/invulnerable NPC bases, non-hostile actors, unattached cells and references outside the current loaded space.
-- The plugin verifies the new actor's attached visible skinned body, controllers, hostility, scale and isolated faction state before publishing the Loot Midget name or starting the burst. An initialization attempt has 15 seconds. Failed actors are removed. A group with no safe location after 12 attempts is skipped.
-- Wins and misses are saved against every NPC reference in the group. They survive save/load and cell travel, so changing a chance does not reroll an already-seen group. Newly encountered companion references join an already-seen group without causing a duplicate. A genuine reference reset clears that reference's saved roll state so the reset encounter can be considered again.
-- If the template catalog is unavailable when the feature starts, the runtime retries building it every five seconds. With `bDebugLog=1`, `LootBeams.log` reports scan totals, hostile candidates, group rolls, chance outcomes, queue status, placement failures and actor initialization state.
+- An eligible unlocked container rolls when its QuickLoot panel appears, including the stealing panel. You can leave all items inside.
+- A locked container waits until the game reports a lock change and the lock is open. Failed picks and cancellations leave its roll available. The lock event carries no actor ID, so a nearby scripted unlock can also qualify.
+- Both events use the same placed container reference. A win or miss is saved in the F4SE co-save until the game resets that container. Scrolling, reopening the panel and changing a chance never repeat the roll.
+- The plugin checks for a live, attached container in the player's area. It ignores corpses, NPCs, doors and temporary references. The 600-unit limit filters distant lock events and cancels stale placements. Walking near a container or entering combat does not trigger a roll.
+- A win queues one new hostile NPC beside the container. The plugin chooses a faction or race family uniformly, then a random template within that family. Existing enemies stay unchanged. Only the spawned actor gets the faction and crime overrides.
+- Once gameplay resumes the plugin checks up to 12 positions for floor support, clearance and a route to the player. It makes at most one actor creation attempt. If no spot is safe, the win is spent. The actor must have a visible body, stable controller, correct scale and hostility before receiving its name and spawn burst. Failed initialization times out after 15 seconds.
+- With `bDebugLog=1`, check `LootBeams.log` for HUD, lock-change and reset listener registration, the container ID, trigger, category, chance and outcome. A win logs the chosen NPC, placement result and any failure during initialization.
 
 ## Midget behavior
 
@@ -24,4 +23,4 @@ Loot Midgets are an opt-in **enemy encounter** variant. Keep the MCM switch off 
 
 ## Validation
 
-Test on a separate save. Confirm one roll per group, no group-member conversion, faction isolation, safe positioning, actor initialization, difficulty scaling, voice behavior, all loot tiers, OMOD retention and item tosses. See [the gameplay test plan](test-plan.md).
+Follow the [gameplay checks](test-plan.md) on a separate save. Use a fresh container for each test.
