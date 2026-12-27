@@ -213,6 +213,34 @@ inline void rememberEquipped(RE::Actor& actor, DeathGuard& guard, bool alive = f
         }
     }
 }
+// The dying event is synchronous, but may run under an engine lock.
+// Never wait for the inventory lock in this callback.
+inline DeathGuard captureDying(RE::Actor& actor) {
+    DeathGuard guard;
+    auto list = actor.inventoryList;
+    if (!list || !list->rwLock.try_lock_read()) return guard;
+    struct Unlock {
+        decltype(list->rwLock)& lock;
+        ~Unlock() { lock.unlock_read(); }
+    } unlock{list->rwLock};
+    for (auto& item : list->data) {
+        auto weapon = item.object ? item.object->As<RE::TESObjectWEAP>() : nullptr;
+        if (!weapon) continue;
+        for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get()) {
+            if (!stack->IsEquipped()) continue;
+            const bool primary = !weapon->IsThrownWeapon() && !weapon->IsBoundWeapon() &&
+                                 !weapon->IsEmbeddedWeapon();
+            const auto id = weapon->GetFormID();
+            if (primary && !guard.hand) guard.hand = LiveHand{id, readStacks(item)};
+            guard.remember(id, primary);
+        }
+    }
+    if (guard.hand) {
+        std::lock_guard lock(changesMutex);
+        guard.hand->revision = revision;
+    }
+    return guard;
+}
 inline void sampleLiving(RE::PlayerCharacter& player, Clock::time_point now) {
     std::erase_if(live, [&](auto& e) { return e.second.expires < now; });
     auto processes = RE::ProcessLists::GetSingleton();
@@ -471,8 +499,12 @@ class Sink final : public RE::BSTEventSink<RE::TESDeathEvent> {
         }
         bool dead = event.dead;
         auto e = epoch.load();
+        DeathGuard snapshot;
+        if (!dead) {
+            if (auto actor = event.actorDying->As<RE::Actor>()) snapshot = captureDying(*actor);
+        }
         if (auto tasks = F4SE::GetTaskInterface()) {
-            tasks->AddTask([h, dead, e]() mutable {
+            tasks->AddTask([h, dead, e, snapshot = std::move(snapshot)]() mutable {
                 if (!session || !enabled || epoch.load() != e) {
                     return;
                 }
@@ -490,7 +522,9 @@ class Sink final : public RE::BSTEventSink<RE::TESDeathEvent> {
                 if (!dead) {
                     if (hostile && (dying.size() < 256 || dying.contains(id))) {
                         auto& state = dying[id];
-                        if (state.expires < now) state.guard = takeLive(id, now);
+                        if (state.expires < now) {
+                            state.guard = snapshot.hand ? std::move(snapshot) : takeLive(id, now);
+                        }
                         state.expires = now + 15s;
                         rememberEquipped(*actor, state.guard);
                     }
