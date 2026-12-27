@@ -295,6 +295,7 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         std::uint32_t index = 0;
         for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
             auto count = stack->GetCount();
+            if (stack->flags.any(RE::BGSInventoryItem::Stack::Flag::kEquipStateLocked)) continue;
             if (planned) {
                 if (index >= stacks.size()) break;
                 count = plan->available(stacks[index]);
