@@ -194,7 +194,9 @@ inline Stacks readStacks(RE::BGSInventoryItem& item) {
 inline void identifyHand(RE::Actor& actor, RE::BGSInventoryItem& item, LiveHand& hand) {
     RE::BGSEquipIndex slot{};
     slot.index = 0;
-    auto equipped = actor.GetCurrentWeapon(slot);
+    using GetCurrentWeapon = RE::BGSObjectInstance (RE::Actor::*)(RE::BGSEquipIndex);
+    REL::Relocation<GetCurrentWeapon> getCurrentWeapon{REL::ID(1277201, 2231092)};
+    auto equipped = getCurrentWeapon(&actor, slot);
     if (!equipped.object || equipped.object != item.object || !equipped.instanceData) return;
     std::optional<Identity> match;
     std::uint32_t index = 0;
