@@ -15,7 +15,7 @@ constexpr float groupRadius = 560.f;
 constexpr std::size_t maxRememberedActors = 65536;
 constexpr unsigned maxPrepared = 2, attempts = 12;
 struct Point { float x, y, z; };
-struct Member { ID id; unsigned category; Point position; };
+struct Member { ID id; unsigned category; std::uint32_t family; Point position; };
 
 // A controller can exist several frames before the body is attached.
 constexpr float spawnTimeout = 15.f;
@@ -62,7 +62,7 @@ inline std::vector<std::vector<std::size_t>> clusterMembers(
             const auto current = group[cursor];
             for (std::size_t candidate = 0; candidate < members.size(); ++candidate) {
                 if (visited[candidate] || members[candidate].category != members[current].category ||
-                    !members[candidate].id || !finite(members[candidate].position)) continue;
+                    members[candidate].family != members[current].family || !members[candidate].id || !finite(members[candidate].position)) continue;
                 const auto a = members[current].position, b = members[candidate].position;
                 const float dx = a.x-b.x, dy = a.y-b.y, dz = a.z-b.z;
                 if (dx*dx + dy*dy + dz*dz <= radiusSquared) {

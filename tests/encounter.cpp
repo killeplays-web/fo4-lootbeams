@@ -29,8 +29,8 @@ int main() {
     model = {};
     expect(checkSpawn(true,true,model.stable,spawnTimeout) != SpawnCheck::publish);
     std::vector<Member> members{
-        {1,0,{0,0,0}}, {2,0,{200,0,0}}, {3,1,{220,0,0}},
-        {4,0,{700,0,0}}, {5,0,{900,0,0}}
+        {1,0,10,{0,0,0}}, {2,0,10,{200,0,0}}, {3,1,11,{220,0,0}},
+        {4,0,10,{700,0,0}}, {5,0,10,{900,0,0}}
     };
     auto groups = clusterMembers(members,300.f);
     expect(groups.size() == 3);
@@ -42,6 +42,10 @@ int main() {
     members[4].position.x = std::numeric_limits<float>::quiet_NaN();
     groups = clusterMembers(members,300.f);
     expect(groups.size() == 2);
+    std::vector<Member> dlcMembers{
+        {6,6,100,{0,0,0}}, {7,6,101,{8,0,0}}
+    };
+    expect(clusterMembers(dlcMembers).size() == 2); // Shared DLC chance, distinct faction families.
     Point box{0,0,0}, player{300,0,0};
     auto flat = [](Point,Point){return std::optional<float>(0);};
     auto open = [](Point,Point){return true;};

@@ -26,4 +26,6 @@ int main() {
     check(categoryFor("Rust Devil") == 6);
     check(categoryFor("Children of Atom") == 6);
     check(categoryFor("Forged") == 6);
+    check(familyKey("Forged") != familyKey("Disciple"));
+    check(familyKey("Disciple") != familyKey("Operator"));
 }

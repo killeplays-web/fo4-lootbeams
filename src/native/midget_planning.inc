@@ -93,7 +93,7 @@ inline void scanEncounters(RE::PlayerCharacter& player, Clock::time_point now) {
                 if (!id) return RE::BSContainer::ForEachResult::kContinue;
                 const auto category = lootbeams::midget::categoryFor(*label);
                 enemies.push_back({*label, category});
-                members.push_back({id, category, point(actor->GetPosition())});
+                members.push_back({id, category, lootbeams::midget::familyKey(*label), point(actor->GetPosition())});
                 return RE::BSContainer::ForEachResult::kContinue;
             });
     }

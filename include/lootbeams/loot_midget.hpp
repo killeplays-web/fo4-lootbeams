@@ -58,4 +58,14 @@ constexpr unsigned categoryFor(std::string_view label) {
     if (label == "Feral Ghoul") return static_cast<unsigned>(EnemyCategory::feralGhoul);
     return static_cast<unsigned>(EnemyCategory::dlc);
 }
+constexpr std::uint32_t familyKey(std::string_view label) {
+    // FNV-1a key groups one exact faction/race family while the MCM chance
+    // category may intentionally be shared (e.g. all DLC humanoids).
+    std::uint32_t hash = 2166136261u;
+    for (unsigned char ch : label) {
+        hash ^= ch;
+        hash *= 16777619u;
+    }
+    return hash;
+}
 }  // namespace lootbeams::midget
