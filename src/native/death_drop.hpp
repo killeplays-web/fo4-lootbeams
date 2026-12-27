@@ -190,6 +190,25 @@ inline Stacks readStacks(RE::BGSInventoryItem& item) {
     }
     return out;
 }
+// Match the engine's equipped instance to inventory identity while the read lock is held.
+inline void identifyHand(RE::Actor& actor, RE::BGSInventoryItem& item, LiveHand& hand) {
+    RE::BGSEquipIndex slot{};
+    slot.index = 0;
+    auto equipped = actor.GetCurrentWeapon(slot);
+    if (!equipped.object || equipped.object != item.object || !equipped.instanceData) return;
+    std::optional<Identity> match;
+    std::uint32_t index = 0;
+    for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
+        auto extra = stack->extra.get();
+        if (!extra) continue;
+        auto data = extra->GetByType<RE::ExtraInstanceData>();
+        if (!data || data->data.get() != equipped.instanceData.get()) continue;
+        auto key = identity(item, index, extra);
+        if (match && *match != key) return;
+        match = std::move(key);
+    }
+    hand.actual = std::move(match);
+}
 inline void rememberEquipped(RE::Actor& actor, DeathGuard& guard, bool alive = false) {
     auto list = actor.inventoryList;
     if (!list) return;
@@ -203,7 +222,10 @@ inline void rememberEquipped(RE::Actor& actor, DeathGuard& guard, bool alive = f
             const bool primary = !weapon->IsThrownWeapon() && !weapon->IsBoundWeapon() &&
                                  !weapon->IsEmbeddedWeapon();
             const auto id = weapon->GetFormID();
-            if (alive && primary && !guard.hand) guard.hand = LiveHand{id, readStacks(item)};
+            if (alive && primary && !guard.hand) {
+                guard.hand = LiveHand{id, readStacks(item)};
+                identifyHand(actor, item, *guard.hand);
+            }
             guard.remember(id, primary);
             if (primary && guard.hand && !guard.conflict) {
                 if (!hasEquipped(guard.hand->before, identity(item, index, stack->extra.get()))) {
@@ -231,7 +253,10 @@ inline DeathGuard captureDying(RE::Actor& actor) {
             const bool primary = !weapon->IsThrownWeapon() && !weapon->IsBoundWeapon() &&
                                  !weapon->IsEmbeddedWeapon();
             const auto id = weapon->GetFormID();
-            if (primary && !guard.hand) guard.hand = LiveHand{id, readStacks(item)};
+            if (primary && !guard.hand) {
+                guard.hand = LiveHand{id, readStacks(item)};
+                identifyHand(actor, item, *guard.hand);
+            }
             guard.remember(id, primary);
         }
     }
