@@ -38,6 +38,14 @@ struct Ledger {
     }
 };
 
+// A controller can exist several frames before the body is attached.
+enum class SpawnCheck { wait, publish, noBody, notHostile };
+constexpr SpawnCheck checkSpawn(bool body, bool hostile, float stable, float age) {
+    if (body && hostile && stable >= .10f) return SpawnCheck::publish;
+    if (age < 12.f) return SpawnCheck::wait;
+    return body && !hostile ? SpawnCheck::notHostile : SpawnCheck::noBody;
+}
+
 struct Point { float x, y, z; };
 inline bool finite(Point p) {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);

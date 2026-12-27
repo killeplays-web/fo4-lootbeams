@@ -4,6 +4,12 @@
 using namespace lootbeams::encounter;
 void expect(bool b) { if (!b) std::abort(); }
 int main() {
+    expect(checkSpawn(false, true, 1.f, 2.f) == SpawnCheck::wait);
+    expect(checkSpawn(true, false, .8f, .8f) == SpawnCheck::wait);
+    expect(checkSpawn(true, true, .05f, 2.f) == SpawnCheck::wait);
+    expect(checkSpawn(true, true, .11f, 3.f) == SpawnCheck::publish);
+    expect(checkSpawn(false, true, 0.f, 12.f) == SpawnCheck::noBody);
+    expect(checkSpawn(true, false, 0.f, 12.f) == SpawnCheck::notHostile);
     Ledger l;
     unsigned calls = 0;
     auto draw = [&](unsigned chance) { ++calls; return chance == 100; };

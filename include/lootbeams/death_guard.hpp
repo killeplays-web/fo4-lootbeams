@@ -74,7 +74,7 @@ struct LiveHand {
     std::uint32_t base{};
     Stacks before;
     std::uint64_t revision{};
-    std::optional<Identity> actual;
+    std::optional<Identity> actual{};
 
     // Only the equipped identity may have lost a copy, and only one. Changes to
     // other identities or new identities are rejected.
@@ -103,11 +103,20 @@ struct LiveHand {
     }
 };
 
+// Creature-only loot has no hand weapon to identify. Humanoid and robotic
+// race markers take precedence on hybrid/modded races.
+constexpr bool creatureLoot(bool creature, bool bug, bool humanoid, bool robot) {
+    return (creature || bug) && !humanoid && !robot;
+}
+
 struct DeathGuard {
     std::unordered_set<std::uint32_t> reserved;
     bool identified = false;
     std::optional<LiveHand> hand;
     bool conflict = false;
+    bool creature = false;
+    std::optional<std::uint64_t> creatureRevision;
+    bool canDrop() const { return identified || creature; }
 
     void remember(std::uint32_t id, bool primary) {
         if (!id) return;
@@ -116,7 +125,7 @@ struct DeathGuard {
         if (primary && hand && hand->base != id) conflict = true;
     }
     bool allows(std::uint32_t id, bool equipped) const {
-        return identified && !equipped && !reserved.contains(id);
+        return canDrop() && !equipped && !reserved.contains(id);
     }
 };
 }  // namespace lootbeams::deathdrop

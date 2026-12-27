@@ -242,15 +242,15 @@ inline void release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const P
         return;
     }
     const auto target = sizePercent == 100 ? static_cast<unsigned>(actor->refScale) : sizePercent;
-    if (!configure(*actor, plan.base.label) || actor->refScale != target) {
-        discard(*actor,id,"name or size rejected");
+    if (!configure(*actor) || actor->refScale != target) {
+        discard(*actor,id,"faction isolation or size rejected");
         return;
     }
     {
         std::lock_guard lock(openedMutex);
         unverified[id] = target;
     }
-    spawns.push_back({handle,id,target,spot});
+    spawns.push_back({handle,id,target,spot,plan.base.label});
     actor->Enable(false);
     REX::INFO("Loot Midget {:08X}: released from {:08X}, size {}%, base {:08X}", id,plan.id,target,
               plan.base.npc->GetFormID());
@@ -277,11 +277,8 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
             it->stable = 0;
             ++it;
             continue;
-        } else if (!namedMidget(*actor) || actor->refScale != it->scale) {
-            failure = "name or size changed";
-        } else if (!actor->GetHostileToActor(&player)) {
-            if (it->age < .75f) { ++it; continue; }
-            failure = "not hostile";
+        } else if (actor->refScale != it->scale || !isolated(*actor)) {
+            failure = "size or faction isolation changed";
         } else {
             const auto root = reinterpret_cast<std::uintptr_t>(actor->Get3D());
             const auto controller = reinterpret_cast<std::uintptr_t>(
@@ -290,13 +287,28 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
                 it->stable = 0;
                 it->root = root;
                 it->controller = controller;
+                // Only the new actor's attached root. Never unhide individual body parts.
+                actor->SetAlpha(1.f);
+                if (auto av = RE::ActorValue::GetSingleton()) {
+                    if (av->aggression) actor->SetBaseActorValue(*av->aggression, 1.f);
+                    if (av->confidence) actor->SetBaseActorValue(*av->confidence, 4.f);
+                }
             }
-            it->stable += dt;
-            if (it->stable < .06f) { ++it; continue; }
-            // No live rescaling. Only publish rewards and visuals after the
-            // engine has provided a stable root and controller at target size.
-            finish(*actor,player);
-            burst::start(*actor,player);
+            auto model = actor->Get3D();
+            unsigned budget = 768;
+            const bool body = model && model->parent && model->fadeAmount > .01f &&
+                              bodyAttached(*model, budget);
+            const bool hostile = actor->GetHostileToActor(&player);
+            it->stable = body && hostile ? it->stable + std::min(dt,.05f) : 0.f;
+            auto state = encounter::checkSpawn(body,hostile,it->stable,it->age);
+            if (state == encounter::SpawnCheck::wait) { ++it; continue; }
+            if (state == encounter::SpawnCheck::noBody) failure = "body never became stable";
+            else if (state == encounter::SpawnCheck::notHostile) failure = "hostility timeout";
+            else if (!publishName(*actor,it->label)) failure = "name rejected";
+            else {
+                finish(*actor,player);
+                burst::start(*actor,player);
+            }
         }
         if (failure && actor) discard(*actor,it->id,failure);
         {

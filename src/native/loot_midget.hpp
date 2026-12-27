@@ -1,6 +1,8 @@
 #pragma once
 #include <RE/Fallout.h>
 #include <RE/A/AIProcess.h>
+#include <RE/B/BSGeometry.h>
+#include <RE/E/ExtraFactionChanges.h>
 #include <RE/H/HighProcessData.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/settings.hpp"
@@ -42,6 +44,7 @@ struct Spawn {
     RE::TESFormID id;
     unsigned scale;
     encounter::Point spot;
+    std::string label;
     float age = 0, stable = 0;
     std::uintptr_t root = 0, controller = 0;
 };
@@ -147,7 +150,9 @@ inline void buildSpawnList() {
     if (!data || !spawnGroups.empty()) return;
     std::map<std::string, std::vector<SpawnBase>> groups;
     for (auto npc : data->GetFormArray<RE::TESNPC>()) {
-        if (!npc || npc->IsUnique() || npc->IsEssential() || npc->IsProtected()) continue;
+        if (!npc || npc->IsDeleted() || npc->IsUnique() || npc->IsEssential() || npc->IsProtected() ||
+            npc->IsGhost() || npc->IsInvulnerable() ||
+            npc->actorData.actorBaseFlags.any(RE::ACTOR_BASE_DATA::Flag::kIsChargenFacePreset)) continue;
         const auto name = npc->GetFullName();
         if (!name || !*name) continue;
         auto label = raceLabel(npc->formRace);
@@ -190,13 +195,72 @@ inline bool ready(RE::Actor& actor, RE::Actor& player) {
     auto process = actor.currentProcess;
     return process && process->high && process->middleHigh && process->middleHigh->charController;
 }
-inline bool configure(RE::Actor& actor, const std::string& label) {
+// Fallout4.esm PlayerEnemyFaction is hostile to PlayerFaction and has no
+// crime tracking. Override only the newly created reference, never its NPC.
+inline RE::TESFaction* playerEnemy() {
+    auto data = RE::TESDataHandler::GetSingleton();
+    return data ? data->LookupForm<RE::TESFaction>(0x106C2F, "Fallout4.esm") : nullptr;
+}
+inline bool isolated(RE::Actor& actor) {
+    auto enemy = playerEnemy();
+    auto npc = actor.GetNPC();
+    if (!npc || !enemy || !actor.extraList || actor.GetCrimeTrackingFaction() ||
+        !actor.IsInFaction(enemy)) return false;
+    auto extra = actor.extraList->GetByType<RE::ExtraFactionChanges>();
+    if (!extra || !extra->removeCrimeFaction || extra->crimeFaction) return false;
+    for (auto& entry : extra->factionChanges) {
+        if (entry.faction && entry.faction != enemy && entry.rank >= 0) return false;
+    }
+    for (auto& entry : npc->factions) {
+        if (entry.faction && entry.faction != enemy && actor.IsInFaction(entry.faction)) return false;
+    }
+    return true;
+}
+inline bool configure(RE::Actor& actor) {
+    auto enemy = playerEnemy();
+    auto npc = actor.GetNPC();
+    if (!actor.IsCreated() || !actor.IsDisabled() || actor.Get3D() || !npc || !enemy ||
+        npc->IsUnique() || npc->IsEssential() || npc->IsProtected() || npc->IsGhost() ||
+        npc->IsInvulnerable() || actor.IsChild()) return false;
     if (!actor.extraList) actor.extraList.reset(new RE::ExtraDataList());
-    const auto display = std::string(namePrefix) + " - " + label;
-    actor.extraList->SetOverrideName(display.c_str());
-    if (!namedMidget(actor)) return false;
+    // AE 1.11.240, ExtraDataList::SetCrimeFaction(nullptr) creates the
+    // engine-owned faction extra and suppresses its inherited crime faction.
+    using CrimeOverride = void (*)(RE::ExtraDataList*, RE::TESFaction*);
+    static REL::Relocation<CrimeOverride> setCrime{REL::ID(2190524)};
+    setCrime(actor.extraList.get(), nullptr);
+    auto extra = actor.extraList->GetByType<RE::ExtraFactionChanges>();
+    if (!extra) return false;
+    auto& ranks = extra->factionChanges;
+    ranks.clear();
+    for (auto& entry : npc->factions) {
+        if (entry.faction && entry.faction != enemy)
+            ranks.push_back(RE::FACTION_RANK{entry.faction, -1});
+    }
+    ranks.push_back(RE::FACTION_RANK{enemy, 0});
+    actor.AddChange(0x80000000u); // same reference change flag as Actor::SetFactionRank
+    if (!isolated(actor)) return false;
     if (midget::shouldResize(actor.refScale,sizePercent)) actor.SetScale(sizePercent / 100.f);
     return true;
+}
+inline bool bodyAttached(RE::NiAVObject& obj, unsigned& budget, unsigned depth = 0) {
+    if (!budget || depth > 24 || obj.GetAppCulled()) return false;
+    --budget;
+    if (auto geom = obj.IsGeometry()) {
+        return geom->skinInstance && std::isfinite(obj.world.scale) && obj.world.scale > .001f;
+    }
+    if (auto node = obj.IsNode()) {
+        for (auto& child : node->children) {
+            if (child && bodyAttached(*child, budget, depth + 1)) return true;
+            if (!budget) break;
+        }
+    }
+    return false;
+}
+inline bool publishName(RE::Actor& actor, const std::string& label) {
+    if (!actor.extraList) return false;
+    const auto display = label.empty() ? std::string(namePrefix) : std::string(namePrefix) + " - " + label;
+    actor.extraList->SetOverrideName(display.c_str());
+    return namedMidget(actor);
 }
 inline void finish(RE::Actor& actor, RE::PlayerCharacter& player) {
     midgetHandles.insert_or_assign(actor.GetFormID(), actor.GetHandle());
@@ -781,8 +845,16 @@ inline void begin(const settings::Values& values) {
         std::lock_guard lock(openedMutex);
         std::erase_if(unverified, [](auto& entry) {
             auto actor = RE::TESForm::GetFormByID<RE::Actor>(entry.first);
-            if (!actor || actor->IsDeleted() || !namedMidget(*actor)) return true;
-            spawns.push_back({actor->GetHandle(),entry.first,entry.second,point(actor->GetPosition())});
+            if (!actor || actor->IsDeleted() || !actor->IsCreated()) return true;
+            if (!isolated(*actor)) {
+                if (namedMidget(*actor)) discard(*actor, entry.first, "old pending faction state");
+                return true;
+            }
+            std::string label;
+            for (auto& group : spawnGroups) {
+                for (auto& base : group) if (base.npc == actor->GetNPC()) label = base.label;
+            }
+            spawns.push_back({actor->GetHandle(),entry.first,entry.second,point(actor->GetPosition()),label});
             return false;
         });
     }

@@ -14,7 +14,9 @@ For three identical rifles with one equipped, Loot Beams can drop two spares in 
 
 Copies are counted per identity across stacks, so one stack of three and a split of one equipped plus two loose are handled the same way.
 
-Each stack is matched by base weapon, active attachments, unique ID when present and quest status. A different legendary or modded copy can drop independently. Quest stacks stay on the corpse. Changed attachments, ambiguous matches, an intervening weapon switch or a recorded inventory transfer of the same weapon prevent splitting. Without a fresh observation, the entire identified hand weapon base stays reserved. If the hand weapon is unknown, the plugin skips the corpse.
+Each stack is matched by base weapon, active attachments, unique ID when present and quest status. A different legendary or modded copy can drop independently. Quest stacks stay on the corpse. Changed attachments, ambiguous matches, an intervening weapon switch or a recorded inventory transfer of the same weapon prevent splitting. Without a fresh observation, the entire identified hand weapon base stays reserved. An unknown hand weapon still blocks drops for humanoids, robots and unclassified races.
+
+Hostile bugs and other creature races can carry loose weapons as loot without ever equipping one. They can drop those items even without a hand weapon. Equipped bases, locked stacks, quest items, embedded weapons and non-droppable weapons remain protected. Races carrying human, NPC, super mutant, synth or robot markers do not receive this exception.
 
 ## Engine checks
 

@@ -4,6 +4,7 @@
 #include <RE/E/ExtraUniqueID.h>
 #include <RE/P/ProcessLists.h>
 #include <RE/T/TESEquipEvent.h>
+#include <RE/T/TESRace.h>
 #include <array>
 #include "lootbeams/settings.hpp"
 #include "lootbeams/death_guard.hpp"
@@ -54,19 +55,21 @@ inline void recordChange(Change change) {
     changes[revision++ % changes.size()] = change;
 }
 inline void checkChanges(RE::TESFormID actor, DeathGuard& guard) {
-    if (!guard.hand) return;
+    if (!guard.hand && !guard.creatureRevision) return;
+    const auto start = guard.hand ? guard.hand->revision : *guard.creatureRevision;
     std::vector<RE::TESFormID> equips;
     {
         std::lock_guard lock(changesMutex);
-        if (revision - guard.hand->revision > changes.size()) {
-            guard.identified = false;
+        if (revision - start > changes.size()) {
+            guard.identified = guard.creature = false;
             return;
         }
-        for (auto i = guard.hand->revision; i < revision; ++i) {
+        for (auto i = start; i < revision; ++i) {
             const auto& change = changes[i % changes.size()];
             if (change.actor != actor) continue;
             if (change.equip) equips.push_back(change.base);
-            else if (change.base == guard.hand->base) guard.conflict = true;
+            else if (guard.hand && change.base == guard.hand->base) guard.conflict = true;
+            else if (guard.creature) guard.reserved.insert(change.base);
         }
     }
     for (auto id : equips) {
@@ -211,6 +214,14 @@ inline void identifyHand(RE::Actor& actor, RE::BGSInventoryItem& item, LiveHand&
     }
     hand.actual = std::move(match);
 }
+inline bool creatureInventory(RE::Actor& actor) {
+    auto race = actor.race;
+    if (!race) return false;
+    auto has = [race](const char* name) { return race->HasKeywordString(name); };
+    return creatureLoot(has("ActorTypeCreature"), has("ActorTypeBug"),
+                        has("ActorTypeNPC") || has("ActorTypeHuman") || has("ActorTypeSuperMutant"),
+                        has("ActorTypeRobot") || has("ActorTypeSynth"));
+}
 inline void rememberEquipped(RE::Actor& actor, DeathGuard& guard, bool alive = false) {
     auto list = actor.inventoryList;
     if (!list) return;
@@ -295,8 +306,9 @@ inline void sampleLiving(RE::PlayerCharacter& player, Clock::time_point now) {
         --budget;
         DeathGuard guard;
         rememberEquipped(*actor, guard, true);
-        if (guard.hand) {
-            guard.hand->revision = start;
+        if (guard.hand || creatureInventory(*actor)) {
+            if (guard.hand) guard.hand->revision = start;
+            else guard.creatureRevision = start;
             live.insert_or_assign(id, Dying{now + 1500ms, std::move(guard)});
         } else {
             live.erase(id);
@@ -373,8 +385,9 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
 }
 inline void drop(RE::Actor& actor, DeathGuard guard) {
     rememberEquipped(actor, guard);
+    guard.creature = creatureInventory(actor);
     checkChanges(actor.GetFormID(), guard);
-    if (!guard.identified) {
+    if (!guard.canDrop()) {
         REX::INFO("Death drop {:08X}: hand weapon unknown, leaving inventory intact", actor.GetFormID());
         return;
     }
@@ -384,7 +397,7 @@ inline void drop(RE::Actor& actor, DeathGuard guard) {
         }
     }
     std::optional<SparePlan> plan;
-    if (guard.hand && !guard.conflict) {
+    if (guard.hand && !guard.conflict && !guard.creature) {
         auto& hand = *guard.hand;
         plan = hand.reconcile(currentStacks(actor, hand.base));
         REX::INFO("Death drop {:08X}: base {:08X}, {}", actor.GetFormID(), hand.base,
@@ -547,7 +560,9 @@ class Sink final : public RE::BSTEventSink<RE::TESDeathEvent> {
                 // that all NPCs killed by the player are enemies.
                 bool hostile = actor->GetHostileToActor(player);
                 if (!dead) {
-                    if (hostile && (dying.size() < 256 || dying.contains(id))) {
+                    auto observed = live.find(id);
+                    bool recentEnemy = observed != live.end() && observed->second.expires >= now;
+                    if ((hostile || recentEnemy) && (dying.size() < 256 || dying.contains(id))) {
                         auto& state = dying[id];
                         if (state.expires < now) {
                             state.guard = snapshot.hand ? std::move(snapshot) : takeLive(id, now);
@@ -566,7 +581,7 @@ class Sink final : public RE::BSTEventSink<RE::TESDeathEvent> {
                     }
                     dying.erase(found);
                 }
-                if ((!hostile && !guard.hand) || processed.contains(id) || pending.contains(id) ||
+                if ((!hostile && !guard.hand && !guard.creatureRevision) || processed.contains(id) || pending.contains(id) ||
                     pending.size() >= 128) {
                     return;
                 }

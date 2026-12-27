@@ -19,6 +19,16 @@ int main() {
     check(pending.allows(4, false));
 
     using namespace lootbeams::deathdrop;
+    DeathGuard insect;
+    insect.creature = creatureLoot(true, true, false, false);
+    check(insect.allows(0xFA2FB, false)); // loose Shishkebab on a bug
+    check(!insect.allows(0xFA2FB, true));
+    insect.remember(12, false);
+    check(!insect.allows(12, false));
+    check(creatureLoot(true, false, false, false));
+    check(!creatureLoot(false, false, false, false));
+    check(!creatureLoot(true, true, true, false));
+    check(!creatureLoot(true, false, false, true));
     const Identity gun{{5, 7}, 100, 1, false};
     const Identity legendary{{5, 7, 11}, 100, 2, false};
     const Identity other{{5, 7}, 100, 3, false};
