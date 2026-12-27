@@ -45,8 +45,8 @@ struct Spawn {
     unsigned scale;
     encounter::Point spot;
     std::string label;
-    float age = 0, stable = 0;
-    std::uintptr_t root = 0, controller = 0;
+    float age = 0, nextReport = 1.f;
+    encounter::SpawnStability model{};
 };
 inline std::vector<Spawn> spawns;
 struct SpawnBase {
@@ -60,7 +60,7 @@ inline std::mutex openedMutex;
 inline encounter::Ledger ledger;
 inline std::unordered_set<RE::TESFormID> resetIDs;
 inline std::atomic_bool resetsPending{false};
-// IDs of owned actors between Enable and controller verification.
+// IDs of owned actors between native placement and verification.
 inline std::unordered_map<RE::TESFormID,unsigned> unverified;
 #include "midget_burst.inc"
 struct PendingDeath {
@@ -187,13 +187,24 @@ inline bool sharesSpace(const RE::TESObjectREFR& a, const RE::TESObjectREFR& b) 
     if (ac->IsInterior() || bc->IsInterior()) return ac == bc;
     return ac->worldSpace == bc->worldSpace;
 }
-inline bool ready(RE::Actor& actor, RE::Actor& player) {
-    if (&actor == &player || actor.IsDeleted() || actor.IsDisabled() || actor.IsDead(false) ||
-        !sharesSpace(actor, player) || !actor.Get3D() || !actor.movementController ||
-        RE::PowerArmor::ActorInPowerArmor(actor) || actor.knockState || actor.inSyncAnim || actor.inWrongProcessLevel || actor.IsSwimming() ||
-        actor.DoGetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return false;
+inline const char* spawnBlocker(RE::Actor& actor) {
+    auto cell = actor.GetParentCell();
+    if (!cell || !cell->IsAttached()) return "cell detached";
+    if (actor.IsDisabled()) return "disabled";
+    if (actor.GetFormFlags() & (1u << 21)) return "still loading";
+    if (!actor.Get3D()) return "missing 3D root";
     auto process = actor.currentProcess;
-    return process && process->high && process->middleHigh && process->middleHigh->charController;
+    if (!process) return "missing AI process";
+    if (!process->high) return "missing high process";
+    if (!process->middleHigh) return "missing middle-high process";
+    if (actor.inWrongProcessLevel) return "wrong process level";
+    if (!actor.movementController) return "missing movement controller";
+    if (!process->middleHigh->charController) return "missing character controller";
+    if (actor.knockState) return "knocked down";
+    if (actor.inSyncAnim) return "synchronized animation";
+    if (actor.IsSwimming()) return "swimming";
+    if (actor.DoGetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return "sitting or sleeping";
+    return nullptr;
 }
 // Fallout4.esm PlayerEnemyFaction is hostile to PlayerFaction and has no
 // crime tracking. Override only the newly created reference, never its NPC.
@@ -216,10 +227,10 @@ inline bool isolated(RE::Actor& actor) {
     }
     return true;
 }
-inline bool configure(RE::Actor& actor) {
+inline bool configureBefore3D(RE::Actor& actor, unsigned target) {
     auto enemy = playerEnemy();
     auto npc = actor.GetNPC();
-    if (!actor.IsCreated() || !actor.IsDisabled() || actor.Get3D() || !npc || !enemy ||
+    if (!actor.IsCreated() || actor.IsDeleted() || actor.IsDisabled() || actor.Get3D() || !npc || !enemy ||
         npc->IsUnique() || npc->IsEssential() || npc->IsProtected() || npc->IsGhost() ||
         npc->IsInvulnerable() || actor.IsChild()) return false;
     if (!actor.extraList) actor.extraList.reset(new RE::ExtraDataList());
@@ -239,8 +250,8 @@ inline bool configure(RE::Actor& actor) {
     ranks.push_back(RE::FACTION_RANK{enemy, 0});
     actor.AddChange(0x80000000u); // same reference change flag as Actor::SetFactionRank
     if (!isolated(actor)) return false;
-    if (midget::shouldResize(actor.refScale,sizePercent)) actor.SetScale(sizePercent / 100.f);
-    return true;
+    if (midget::shouldResize(actor.refScale,target)) actor.SetScale(target / 100.f);
+    return actor.refScale == target;
 }
 inline bool bodyAttached(RE::NiAVObject& obj, unsigned& budget, unsigned depth = 0) {
     if (!budget || depth > 24 || obj.GetAppCulled()) return false;
@@ -841,6 +852,7 @@ inline void begin(const settings::Values& values) {
     loadConfig(values);
     buildCatalog();
     buildSpawnList();
+    REX::INFO("Loot Midgets: native pre-3D placement v2");
     {
         std::lock_guard lock(openedMutex);
         std::erase_if(unverified, [](auto& entry) {

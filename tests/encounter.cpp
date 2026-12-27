@@ -8,8 +8,26 @@ int main() {
     expect(checkSpawn(true, false, .8f, .8f) == SpawnCheck::wait);
     expect(checkSpawn(true, true, .05f, 2.f) == SpawnCheck::wait);
     expect(checkSpawn(true, true, .11f, 3.f) == SpawnCheck::publish);
-    expect(checkSpawn(false, true, 0.f, 12.f) == SpawnCheck::noBody);
-    expect(checkSpawn(true, false, 0.f, 12.f) == SpawnCheck::notHostile);
+    expect(checkSpawn(false, true, 0.f, spawnTimeout) == SpawnCheck::noBody);
+    expect(checkSpawn(true, false, 0.f, spawnTimeout) == SpawnCheck::notHostile);
+    // A late controller still has a chance to settle before the same 15s deadline.
+    SpawnStability model;
+    model.sample(true,.2f);
+    expect(model.stable == 0.f);
+    expect(model.bind(1,2));
+    model.sample(true,.2f);
+    expect(checkSpawn(true,true,model.stable,13.f) == SpawnCheck::wait);
+    expect(model.bind(1,3) && model.stable == 0.f);
+    model.sample(true,.05f);
+    expect(model.bind(2,3) && model.stable == 0.f);
+    model.sample(true,.05f);
+    model.sample(false,.05f);
+    expect(model.stable == 0.f && !model.bind(2,3));
+    model.sample(true,.05f);
+    model.sample(true,.05f);
+    expect(checkSpawn(true,true,model.stable,13.5f) == SpawnCheck::publish);
+    model = {};
+    expect(checkSpawn(true,true,model.stable,spawnTimeout) != SpawnCheck::publish);
     Ledger l;
     unsigned calls = 0;
     auto draw = [&](unsigned chance) { ++calls; return chance == 100; };

@@ -39,10 +39,25 @@ struct Ledger {
 };
 
 // A controller can exist several frames before the body is attached.
+constexpr float spawnTimeout = 15.f;
+struct SpawnStability {
+    std::uintptr_t root = 0, controller = 0;
+    float stable = 0;
+    bool bind(std::uintptr_t model, std::uintptr_t physics) {
+        if (root == model && controller == physics) return false;
+        root = model;
+        controller = physics;
+        stable = 0;
+        return true;
+    }
+    void sample(bool visibleAndHostile, float dt) {
+        stable = visibleAndHostile && root && controller ? stable + std::clamp(dt,0.f,.05f) : 0.f;
+    }
+};
 enum class SpawnCheck { wait, publish, noBody, notHostile };
 constexpr SpawnCheck checkSpawn(bool body, bool hostile, float stable, float age) {
     if (body && hostile && stable >= .10f) return SpawnCheck::publish;
-    if (age < 12.f) return SpawnCheck::wait;
+    if (age < spawnTimeout) return SpawnCheck::wait;
     return body && !hostile ? SpawnCheck::notHostile : SpawnCheck::noBody;
 }
 

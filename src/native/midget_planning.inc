@@ -214,18 +214,43 @@ inline void discard(RE::Actor& actor, RE::TESFormID id, const char* reason) {
     if (!actor.IsDisabled()) actor.Disable();
     actor.SetDelete(true);
 }
+// AE 1.11.240 calls this synchronously after setting up the reference and
+// before attaching its 3D. Let the engine initialize the actor once. Calling
+// Enable on a disabled actor here would replace its AI process.
+struct SpawnRequest final : RE::NEW_REFR_DATA {
+    RE::TESFormID configuredID{};
+    unsigned target{};
+
+    void HandlePre3D(RE::TESObjectREFR* ref) override {
+        auto actor = ref ? ref->As<RE::Actor>() : nullptr;
+        if (!actor || !actor->IsCreated() || actor == RE::PlayerCharacter::GetSingleton()) return;
+        target = sizePercent == 100 ? static_cast<unsigned>(actor->refScale) : sizePercent;
+        if (!actor->IsDead(false) && !RE::PowerArmor::ActorInPowerArmor(*actor) &&
+            configureBefore3D(*actor,target)) {
+            configuredID = actor->GetFormID();
+            return;
+        }
+        // Same setter used by CreateReferenceAtLocation for initiallyDisabled
+        // immediately before this callback. Keep a rejected NPC out of play.
+        using SetDisabled = void (*)(RE::TESForm*, bool);
+        static REL::Relocation<SetDisabled> setDisabled{REL::ID(2193129)};
+        setDisabled(actor,true);
+    }
+};
 inline void release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const Plan& plan, Spot spot) {
     auto data = RE::TESDataHandler::GetSingleton();
     auto cell = box.GetParentCell();
     if (!data || !cell || !plan.base.npc) return;
-    RE::NEW_REFR_DATA request{};
+    SpawnRequest request{};
     request.location = position(spot);
     const auto eye = player.GetPosition();
     request.direction = {0.f,0.f,std::atan2(eye.x-spot.x,eye.y-spot.y)};
     request.object = plan.base.npc;
     request.interior = cell->IsInterior() ? cell : nullptr;
     request.world = cell->IsInterior() ? nullptr : cell->worldSpace;
-    request.initiallyDisabled = true;
+    // Match the runtime placement path. The engine clears the loading bit
+    // on return, after HandlePre3D and cell registration.
+    request.clearStillLoadingFlag = true;
     auto handle = data->CreateReferenceAtLocation(request);
     if (!handle) { REX::WARN("Loot Midget {:08X}: creation failed",plan.id); return; }
     auto ref = handle.get();
@@ -235,15 +260,10 @@ inline void release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const P
         return;
     }
     const auto id = actor->GetFormID();
-    // Configure before 3D attachment. No alpha/AI override can be stranded.
-    if (!actor->IsDisabled() || actor->IsDeleted() || actor->Get3D() || actor->IsDead(false) ||
-        RE::PowerArmor::ActorInPowerArmor(*actor)) {
-        discard(*actor,id,"unsafe initial state");
-        return;
-    }
-    const auto target = sizePercent == 100 ? static_cast<unsigned>(actor->refScale) : sizePercent;
-    if (!configure(*actor) || actor->refScale != target) {
-        discard(*actor,id,"faction isolation or size rejected");
+    const auto target = request.target;
+    if (request.configuredID != id || actor->IsDisabled() || actor->IsDeleted() ||
+        actor->refScale != target || !isolated(*actor)) {
+        discard(*actor,id,"pre-3D setup or faction isolation rejected");
         return;
     }
     {
@@ -251,9 +271,22 @@ inline void release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const P
         unverified[id] = target;
     }
     spawns.push_back({handle,id,target,spot,plan.base.label});
-    actor->Enable(false);
     REX::INFO("Loot Midget {:08X}: released from {:08X}, size {}%, base {:08X}", id,plan.id,target,
               plan.base.npc->GetFormID());
+}
+inline void reportPending(Spawn& spawn, RE::Actor& actor, const char* reason, bool final) {
+    if (!final && spawn.age < spawn.nextReport) return;
+    spawn.nextReport = spawn.age + 4.f;
+    auto cell = actor.GetParentCell();
+    auto process = actor.currentProcess;
+    auto root = actor.Get3D();
+    REX::INFO("Loot Midget {:08X} at {:.2f}s: {}, flags={:08X} attached={} 3D={} parent={} "
+              "culled={} fade={:.3f} process={} high={} middleHigh={} wrongLevel={} movement={} character={}",
+              spawn.id,spawn.age,reason,actor.GetFormFlags(),cell && cell->IsAttached(),root != nullptr,
+              root && root->parent,root && root->GetAppCulled(),root ? root->fadeAmount : 0.f,
+              process != nullptr,process && process->high,process && process->middleHigh,
+              bool(actor.inWrongProcessLevel),bool(actor.movementController),
+              process && process->middleHigh && process->middleHigh->charController);
 }
 inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
     for (auto it = spawns.begin(); it != spawns.end();) {
@@ -261,7 +294,7 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
         auto actor = ref ? ref->As<RE::Actor>() : nullptr;
         it->age += dt;
         const char* failure = nullptr;
-        if (!actor || actor->GetFormID() != it->id || actor->IsDeleted()) {
+        if (!actor || actor == &player || actor->GetFormID() != it->id || actor->IsDeleted()) {
             // Do not act on a recycled handle.
             failure = "reference lost";
         } else if (!enabled || !sharesSpace(*actor,player) ||
@@ -269,24 +302,21 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
             failure = "encounter cancelled";
         } else if (actor->IsDead(false)) {
             failure = "died before initialization";
-        } else if (it->age >= 15.f) {
-            failure = "controller timeout";
         } else if (actor->currentProcess && RE::PowerArmor::ActorInPowerArmor(*actor)) {
             failure = "power armor";
-        } else if (!ready(*actor,player)) {
-            it->stable = 0;
-            ++it;
-            continue;
+        } else if (auto blocker = spawnBlocker(*actor)) {
+            it->model = {};
+            const bool expired = it->age >= encounter::spawnTimeout;
+            reportPending(*it,*actor,blocker,expired);
+            if (!expired) { ++it; continue; }
+            failure = blocker;
         } else if (actor->refScale != it->scale || !isolated(*actor)) {
             failure = "size or faction isolation changed";
         } else {
             const auto root = reinterpret_cast<std::uintptr_t>(actor->Get3D());
             const auto controller = reinterpret_cast<std::uintptr_t>(
                 actor->currentProcess->middleHigh->charController.get());
-            if (root != it->root || controller != it->controller) {
-                it->stable = 0;
-                it->root = root;
-                it->controller = controller;
+            if (it->model.bind(root,controller)) {
                 // Only the new actor's attached root. Never unhide individual body parts.
                 actor->SetAlpha(1.f);
                 if (auto av = RE::ActorValue::GetSingleton()) {
@@ -296,15 +326,22 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
             }
             auto model = actor->Get3D();
             unsigned budget = 768;
-            const bool body = model && model->parent && model->fadeAmount > .01f &&
-                              bodyAttached(*model, budget);
+            const char* hidden = !model ? "missing 3D root" :
+                                 !model->parent ? "detached 3D root" :
+                                 model->GetAppCulled() ? "culled 3D root" :
+                                 !(model->fadeAmount > .01f) ? "faded 3D root" :
+                                 !(actor->GetAlpha() > .01f) ? "transparent actor" :
+                                 !bodyAttached(*model,budget) ? "no visible skinned mesh" : nullptr;
             const bool hostile = actor->GetHostileToActor(&player);
-            it->stable = body && hostile ? it->stable + std::min(dt,.05f) : 0.f;
-            auto state = encounter::checkSpawn(body,hostile,it->stable,it->age);
-            if (state == encounter::SpawnCheck::wait) { ++it; continue; }
-            if (state == encounter::SpawnCheck::noBody) failure = "body never became stable";
-            else if (state == encounter::SpawnCheck::notHostile) failure = "hostility timeout";
-            else if (!publishName(*actor,it->label)) failure = "name rejected";
+            it->model.sample(!hidden && hostile,dt);
+            auto state = encounter::checkSpawn(!hidden,hostile,it->model.stable,it->age);
+            if (state != encounter::SpawnCheck::publish) {
+                const char* reason = hidden ? hidden : !hostile ? "not hostile" : "unstable body or controller";
+                const bool expired = state != encounter::SpawnCheck::wait;
+                reportPending(*it,*actor,reason,expired);
+                if (!expired) { ++it; continue; }
+                failure = reason;
+            } else if (!publishName(*actor,it->label)) failure = "name rejected";
             else {
                 finish(*actor,player);
                 burst::start(*actor,player);
