@@ -98,6 +98,11 @@ int main() {
     check(merged && merged->keep && merged->available(merged->expected.front()) == 2);
     check(merged->matches({{gun, 1, true}, {gun, 2, false}}));
     check(!merged->matches({{gun, 3, false}}));
+    LiveHand actual{1, {{gun, 3, true}, {other, 2, true}}};
+    actual.actual = gun;
+    auto resolved = actual.reconcile({{gun, 2, false}, {other, 2, false}});
+    check(resolved && !resolved->keep && resolved->available(resolved->expected.front()) == 2);
+    check(!actual.reconcile({{gun, 3, false}, {other, 1, false}}));
     DeathGuard switched;
     switched.hand = single;
     switched.remember(1, true);
