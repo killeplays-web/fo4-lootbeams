@@ -271,7 +271,7 @@ struct StackChoice {
 };
 inline unsigned excludedDropLogs = 0;
 inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& guard,
-                                         const std::optional<SparePlan>& plan) {
+                                         std::optional<SparePlan>& plan) {
     auto list = actor.inventoryList;
     if (!list) {
         return {};
@@ -288,6 +288,7 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         if (planned) {
             stacks = readStacks(item);
             if (!plan->matches(stacks)) continue;
+            plan->expected = stacks;
         } else if (!guard.allows(base->GetFormID(), false)) {
             continue;
         }
@@ -295,6 +296,7 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
             auto count = stack->GetCount();
             if (planned) {
+                if (index >= stacks.size()) break;
                 count = plan->available(stacks[index]);
             } else if (stack->IsEquipped() || item.IsQuestObject(index)) {
                 continue;
