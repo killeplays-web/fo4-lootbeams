@@ -47,6 +47,8 @@ struct Change {
     RE::TESFormID actor, base;
     bool equip;
     RE::TESFormID world{};
+    std::int32_t count{};
+    std::uint16_t uid{};
 };
 inline std::mutex changesMutex;
 inline std::array<Change, 256> changes{};
@@ -312,6 +314,8 @@ struct Ledger {
     std::unordered_set<std::uint32_t> blocked;
     Inventory confirmed;
     std::unordered_set<std::uint32_t> uncertain;
+    std::unordered_map<std::uint32_t, std::unordered_set<std::uint16_t>> transfers;
+    bool powerArmor{};
 };
 inline bool reconcile(RE::Actor& actor, const DeathGuard& guard, Ledger& ledger) {
     std::vector<Change> events;
@@ -325,17 +329,18 @@ inline bool reconcile(RE::Actor& actor, const DeathGuard& guard, Ledger& ledger)
     }
     for (auto e : events) {
         if (!e.world || e.equip) {
-            ledger.blocked.insert(e.base);
+            if (!e.equip && e.uid) ledger.transfers[e.base].insert(e.uid);
+            else ledger.blocked.insert(e.base);
             continue;
         }
         auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(e.world);
         auto prev = guard.equipped.find(e.base);
         bool verified = false;
-        if (ref && !ref->IsDeleted() && !ref->IsDisabled() && ref->GetParentCell() &&
+        if ((e.count == 1 || e.count == -1) && ref && !ref->IsDeleted() && !ref->IsDisabled() && ref->GetParentCell() &&
             ref->GetObjectReference() && ref->GetObjectReference()->GetFormID() == e.base &&
             prev != guard.equipped.end()) {
             for (const auto& stack : prev->second) {
-                if (!stack.equipped || !sameInstance(ref->extraList.get(), stack.key) ||
+                if (!stack.equipped || (e.uid && e.uid != stack.key.unique) || !sameInstance(ref->extraList.get(), stack.key) ||
                     !worldMatch(prev->second, ledger.expected[e.base], stack.key)) continue;
                 ledger.confirmed[e.base].push_back(stack);
                 verified = true;
@@ -369,7 +374,7 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         auto weapon = base->As<RE::TESObjectWEAP>();
         auto armor = base->As<RE::TESObjectARMO>();
         if (!weapon && !armor) continue;
-        if (armor && (!armor->GetPlayable(nullptr) || armor->modelArray.empty() ||
+        if (armor && (ledger.powerArmor || !armor->GetPlayable(nullptr) || armor->modelArray.empty() ||
             !armor->GetFullName() || !*armor->GetFullName() ||
             armor->HasKeywordString("ArmorTypePower") || armor->HasKeywordString("PowerArmor") ||
             armor->HasKeywordString("PowerArmorFrame"))) continue;
@@ -382,6 +387,8 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
             const auto& row = now[index];
             if (stack->flags.any(RE::BGSInventoryItem::Stack::Flag::kEquipStateLocked) || row.key.quest) continue;
+            if (auto moved = ledger.transfers.find(id); moved != ledger.transfers.end() &&
+                (!row.key.unique || moved->second.contains(row.key.unique))) continue;
             auto extra = stack->extra.get();
             if (armor ? !legendary(extra) : !weaponfilter::eligible(*weapon, extra, true)) continue;
             const bool confirmed = total(ledger.confirmed[id], row.key) > 0;
@@ -392,13 +399,15 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
     return {};
 }
 inline void drop(RE::Actor& actor, DeathGuard guard, Inventory stable) {
-    Ledger ledger{std::move(stable), {}, {}, {}};
+    Ledger ledger{};
+    ledger.expected = std::move(stable);
+    ledger.powerArmor = RE::PowerArmor::ActorInPowerArmor(actor);
     if (!reconcile(actor, guard, ledger)) {
         REX::WARN("Death {:08X}: change history overflow, preserving inventory", actor.GetFormID());
         return;
     }
-    REX::INFO("Death {:08X}: {} equipped bases, {} transfer/conflict exclusions",
-              actor.GetFormID(), guard.equipped.size(), ledger.blocked.size());
+    REX::INFO("Death {:08X}: {} equipped bases, {} blocked bases, {} UID transfer groups, power armor {}",
+              actor.GetFormID(), guard.equipped.size(), ledger.blocked.size(), ledger.transfers.size(), ledger.powerArmor);
     // Re-read stack indices after every operation; never hold the inventory
     // lock while calling the engine's indexed removal routine.
     constexpr unsigned cap = 32;
@@ -491,6 +500,7 @@ inline void tick() {
     unsigned budget = 2;
     for (auto it = pending.begin(); it != pending.end();) {
         if (it->second.expires < now) {
+            REX::WARN("Death {:08X}: expired before stable inventory and loaded 3D", it->first);
             it = pending.erase(it);
             continue;
         }
