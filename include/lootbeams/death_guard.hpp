@@ -42,9 +42,15 @@ inline bool readable(const Stacks& stacks) {
 struct SparePlan {
     Stacks expected;
     std::optional<Identity> keep;
-    // Stack order can change between reads; contents cannot.
+    // Stack layout may change; identity totals and presence of equip flags must agree.
     bool matches(const Stacks& now) const {
-        return readable(now) && std::is_permutation(now.begin(), now.end(), expected.begin(), expected.end());
+        if (!readable(now) || !readable(expected)) return false;
+        for (const auto& s : now)
+            if (total(now, s.key) != total(expected, s.key) ||
+                hasEquipped(now, s.key) != hasEquipped(expected, s.key)) return false;
+        for (const auto& s : expected)
+            if (total(now, s.key) != total(expected, s.key)) return false;
+        return true;
     }
     std::uint32_t available(const Stack& s) const {
         if (!s.count || s.key.quest) return 0;
@@ -76,7 +82,7 @@ struct LiveHand {
         const Stack* hand = nullptr;
         for (auto& s : before) {
             if (!s.equipped) continue;
-            if (hand) return {};
+            if (hand && hand->key != s.key) return {};
             hand = &s;
         }
         if (!hand) return {};
