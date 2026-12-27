@@ -32,7 +32,7 @@ for ctl in cfg["content"] + [c for page in cfg["pages"] for c in page["content"]
         assert val in (0, 1)
     else:
         raise AssertionError(ctl)
-assert len(seen) == 43
+assert len(seen) == 46
 assert not {"bvaluables:main", "iminvalue:main"} & seen
 for k in ("bMagazines", "bBobbleheads", "bRecipes", "bOtherCollectibles", "bMedicine", "bFood", "bDrugs"):
     assert k.lower() + ":main" in seen and defaults.getint("Main", k) == 1
@@ -45,7 +45,8 @@ assert defaults.getint("Main", "iColorPalette") == 0
 assert defaults.getint("DeathDrops", "bDropEnemyWeapons") == 0
 assert defaults.getint("LootMidget", "bLootMidgets") == 0
 assert defaults.getint("LootMidget", "bMidgetBurst") == 1
-chance_keys = ["iChanceDresser", "iChanceAmmo", "iChanceTrash", "iChanceMailbox", "iChanceOther"]
+chance_keys = ["iChanceRaider", "iChanceGunner", "iChanceBrotherhood", "iChanceSynth",
+               "iChanceSuperMutant", "iChanceFeralGhoul", "iChanceDLC", "iChanceRobots"]
 assert all(defaults.getint("LootMidget", k) == 5 for k in chance_keys)
 assert defaults.getint("LootMidget", "iLootMidgetSize") == 20
 midget_size = next(c for c in cfg["pages"][1]["content"] if c.get("id") == "iLootMidgetSize:LootMidget")

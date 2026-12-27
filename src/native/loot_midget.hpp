@@ -3,7 +3,6 @@
 #include <RE/A/ActorEquipManager.h>
 #include <RE/B/BGSObjectInstance.h>
 #include <RE/I/ITEM_REMOVE_REASON.h>
-#include <cstring>
 #include <RE/A/AIProcess.h>
 #include <RE/B/BSGeometry.h>
 #include <RE/E/ExtraFactionChanges.h>
@@ -32,16 +31,6 @@
 #include <utility>
 #include <vector>
 
-namespace RE {
-enum class ContainerMenuMode : std::int32_t { kLoot = 0, kSteal = 1, kPickpocket = 2 };
-struct OpenContainerMenuEventData {
-    ObjectRefHandle containerRef;
-    ContainerMenuMode mode;
-    bool containerAnimatingOpen;
-};
-static_assert(offsetof(OpenContainerMenuEventData, mode) == 0x4);
-static_assert(sizeof(OpenContainerMenuEventData) == 0xC);
-}
 namespace lootmidget {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
@@ -49,12 +38,10 @@ inline constexpr std::string_view namePrefix = "Legendary Loot Midget";
 inline std::atomic_bool session{false};
 inline std::atomic_uint64_t epoch{0};
 inline bool enabled = false;
-inline std::array<unsigned, lootbeams::midget::sourceCount> chances{5, 5, 5, 5, 5};
+inline std::array<unsigned, lootbeams::midget::enemyCategoryCount> chances{5, 5, 5, 5, 5, 5, 5, 5};
 inline unsigned sizePercent = 20;
 inline bool debug = false;
-inline Clock::time_point nextRegister{}, nextSinkRetry{}, nextCatalogRetry{};
-inline bool catalogWarningIssued=false, deathRegistered=false, resetRegistered=false, quickLootRegistered=false;
-inline void registerSink();
+inline Clock::time_point nextRegister{};
 struct Spawn {
     RE::ObjectRefHandle handle;
     RE::TESFormID id;
@@ -72,11 +59,10 @@ struct SpawnBase {
 };
 // Grouped by faction, so a faction with many records is not picked more often.
 inline std::vector<std::vector<SpawnBase>> spawnGroups;
-// Containers already used. Saved in the F4SE co-save, so clear() leaves it alone.
-inline std::mutex openedMutex;
-inline encounter::Ledger ledger;
-inline std::unordered_set<RE::TESFormID> resetIDs;
-inline std::atomic_bool resetsPending{false};
+// NPC references already considered for a group roll. Persist wins and misses.
+inline std::mutex visitedMutex;
+inline std::unordered_set<RE::TESFormID> triedActors;
+inline void registerSink();
 // IDs of owned actors between native placement and verification.
 inline std::unordered_map<RE::TESFormID,unsigned> unverified;
 #include "midget_burst.inc"
@@ -298,25 +284,31 @@ inline bool publishName(RE::Actor& actor, const std::string& label) {
 }
 inline bool equipMidgetWeapon(RE::Actor& actor, RE::TESObjectWEAP* weapon) {
     if (!weapon || actor.IsDead(false) || actor.IsDeleted() || actor.IsDisabled()) return false;
-    if (!actor.GetInventoryObjectCount(weapon))
+    if (!actor.GetInventoryObjectCount(weapon)) {
         actor.AddObjectToContainer(weapon, nullptr, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
+    }
     auto ammo = weapon->IsRangedWeapon() ? weapon->weaponData.ammo : nullptr;
-    if (ammo && !actor.GetInventoryObjectCount(ammo))
+    if (ammo && !actor.GetInventoryObjectCount(ammo)) {
         actor.AddObjectToContainer(ammo, nullptr, 200, nullptr, RE::ITEM_REMOVE_REASON::kNone);
+    }
     auto manager = RE::ActorEquipManager::GetSingleton();
     if (!manager) return false;
     RE::BGSObjectInstance instance{weapon, nullptr};
-    const bool result = manager->EquipObject(&actor, instance, 0, 1, nullptr, true, false, true, true, false);
+    const bool equipped = manager->EquipObject(&actor, instance, 0, 1, nullptr,
+                                                true, false, true, true, false);
     REX::INFO("Loot Midget {:08X}: random weapon {:08X}, ammo {} ({})",
               actor.GetFormID(), weapon->GetFormID(), ammo ? ammo->GetFormID() : 0,
-              result ? "equipped" : "equip failed");
-    return result;
+              equipped ? "equipped" : "equip failed");
+    return equipped;
 }
-inline void finish(RE::Actor& actor, RE::PlayerCharacter& player, RE::TESObjectWEAP* rolledWeapon = nullptr) {
+inline void finish(RE::Actor& actor, RE::PlayerCharacter& player,
+                   RE::TESObjectWEAP* rolledWeapon = nullptr) {
     midgetHandles.insert_or_assign(actor.GetFormID(), actor.GetHandle());
     pitchedVoiceSoundIDs.erase(actor.GetFormID());
-    if (rolledWeapon && !equipMidgetWeapon(actor, rolledWeapon))
-        REX::WARN("Loot Midget {:08X}: continuing unarmed after random weapon equip failed",actor.GetFormID());
+    if (rolledWeapon && !equipMidgetWeapon(actor, rolledWeapon)) {
+        REX::WARN("Loot Midget {:08X}: continuing without a random weapon after equip failure",
+                  actor.GetFormID());
+    }
     if (auto av = RE::ActorValue::GetSingleton(); av && av->speedMult) {
         auto speed = av->speedMult;
         // Avoid stacking with an existing temporary speed bonus.
@@ -739,9 +731,7 @@ inline void registerMidgets() {
     }
 }
 #include "midget_planning.inc"
-// AE 1.11.240: GameScript::BasicEventHandler's TESResetEvent sink
-// (+0x170) registers via 0x52DFE0. Sender 0x52E040 passes one smart
-// reference to the dispatcher after the cell's per-reference reset.
+// Cell/reference resets make that enemy reference eligible for a fresh group roll.
 struct SourceReset { RE::NiPointer<RE::TESObjectREFR> reference; };
 static_assert(sizeof(SourceReset) == 8);
 class ResetSink final : public RE::BSTEventSink<SourceReset> {
@@ -750,8 +740,8 @@ class ResetSink final : public RE::BSTEventSink<SourceReset> {
                                           RE::BSTEventSource<SourceReset>*) override {
         if (event.reference) {
             const auto id = event.reference->GetFormID();
-            std::lock_guard lock(openedMutex);
-            if (ledger.reset(id)) {
+            std::lock_guard lock(visitedMutex);
+            if (triedActors.erase(id)) {
                 resetIDs.insert(id);
                 resetsPending = true;
             }
@@ -760,114 +750,44 @@ class ResetSink final : public RE::BSTEventSink<SourceReset> {
     }
 };
 inline ResetSink resetSink;
+inline bool resetRegistered = false;
 inline void registerResetSink() {
     if (resetRegistered) return;
     using Source = RE::BSTEventSource<SourceReset>;
     static REL::Relocation<Source* (*)()> getSource{REL::ID(2201865)};
     if (auto source = getSource()) {
         source->RegisterSink(&resetSink);
-        resetRegistered=true;
-        REX::INFO("Loot Midget container-reset listener registered");
+        resetRegistered = true;
+        REX::INFO("Loot Midget enemy reset listener registered");
     }
 }
-inline bool guardedMemoryRead(std::uintptr_t at, void* out, std::size_t bytes) noexcept {
-#if defined(_MSC_VER)
-    __try { std::memcpy(out, reinterpret_cast<const void*>(at), bytes); return true; }
-    __except (1) { return false; }
-#else
-    std::memcpy(out, reinterpret_cast<const void*>(at), bytes); return true;
-#endif
-}
-inline std::string globalSourceRTTI(std::uintptr_t object) {
-    if (!object || (object & 7u)) return {};
-    std::uintptr_t vtable=0, col=0;
-    std::uint32_t signature=0;
-    std::int32_t typeRVA=0, selfRVA=0;
-    if (!guardedMemoryRead(object,&vtable,8) || !vtable || vtable<8) return {};
-    if (!guardedMemoryRead(vtable-8,&col,8) || !col) return {};
-    if (!guardedMemoryRead(col,&signature,4) || !guardedMemoryRead(col+12,&typeRVA,4) ||
-        !guardedMemoryRead(col+20,&selfRVA,4) || signature!=1 || typeRVA<=0 || selfRVA<=0 ||
-        col<static_cast<std::uintptr_t>(selfRVA)) return {};
-    const auto image=col-static_cast<std::uintptr_t>(selfRVA);
-    char name[192]{};
-    if (!guardedMemoryRead(image+static_cast<std::uintptr_t>(typeRVA)+16,name,191)) return {};
-    return std::string{name};
-}
-inline RE::BSTEventSource<RE::OpenContainerMenuEventData>* findQuickLootOpenSource() {
-    auto global=RE::BSTGlobalEvent::GetSingleton();
-    if (!global) return nullptr;
-    using KillerSink=RE::BSTEventSink<RE::BSTGlobalEvent::KillSDMEvent>*;
-    const auto address=reinterpret_cast<std::uintptr_t>(&global->eventSourceSDMKiller);
-    auto* sinks=reinterpret_cast<const RE::BSTArray<KillerSink>*>(address+8);
-    std::vector<std::uintptr_t> copy;
-    {
-        const RE::BSAutoLock lock{*reinterpret_cast<RE::BSSpinLock*>(address)};
-        if (sinks->size()>512) return nullptr;
-        copy.reserve(sinks->size());
-        for (auto sink:*sinks) if (sink) copy.push_back(reinterpret_cast<std::uintptr_t>(sink));
-    }
-    for (auto object:copy) {
-        const auto name=globalSourceRTTI(object);
-        if (name.find("EventSource")==std::string::npos || name.find("OpenContainerMenuEventData")==std::string::npos) continue;
-        using Source=RE::BSTGlobalEvent::EventSource<RE::OpenContainerMenuEventData>;
-        return static_cast<RE::BSTEventSource<RE::OpenContainerMenuEventData>*>(reinterpret_cast<Source*>(object));
-    }
-    return nullptr;
-}
-class QuickLootOpenSink final : public RE::BSTEventSink<RE::OpenContainerMenuEventData> {
-public:
-    RE::BSEventNotifyControl ProcessEvent(const RE::OpenContainerMenuEventData& event,
-       RE::BSTEventSource<RE::OpenContainerMenuEventData>*) override {
-        if (!session || !event.containerRef ||
-            (event.mode!=RE::ContainerMenuMode::kLoot && event.mode!=RE::ContainerMenuMode::kSteal))
-            return RE::BSEventNotifyControl::kContinue;
-        const auto handle=event.containerRef;
-        const auto e=epoch.load();
-        if (auto tasks=F4SE::GetTaskInterface()) {
-            tasks->AddTask([handle,e]() mutable {
-                if (!session || epoch.load()!=e) return;
-                auto ref=handle.get();
-                if (!ref) return;
-                auto base=ref->GetObjectReference();
-                if (!base || !base->As<RE::TESObjectCONT>()) return;
-                if (debug) REX::INFO("Loot Midget QuickLoot HUD opened for container {:08X}",ref->GetFormID());
-                onContainer(ref->GetFormID());
-            });
-        }
-        return RE::BSEventNotifyControl::kContinue;
-    }
-};
-inline QuickLootOpenSink quickLootOpenSink;
-inline constexpr std::uint32_t openedRecord = 'OPEN';
-inline constexpr std::uint32_t wonRecord = 'WON1', missRecord = 'MISS', pendingRecord = 'PEND';
+
+// Encounter rolls are keyed by every NPC reference in a group. Saving misses too
+// prevents a load, cell revisit or a chance-setting change from rerolling old groups.
+inline constexpr std::uint32_t triedRecord = 'TRY1', pendingRecord = 'PEND';
 inline void saveOpened(const F4SE::SerializationInterface* io) {
-    std::lock_guard lock(openedMutex);
-    if (io->OpenRecord(openedRecord,1)) {
-        for (auto id : ledger.opened) io->WriteRecordData(id);
+    std::lock_guard lock(visitedMutex);
+    if (io->OpenRecord(triedRecord, 1)) {
+        for (auto id : triedActors) io->WriteRecordData(id);
     }
-    for (auto type : {wonRecord,missRecord}) {
-        if (!io->OpenRecord(type,1)) continue;
-        for (auto [id,won] : ledger.rolls) if (won == (type == wonRecord)) io->WriteRecordData(id);
-    }
-    if (io->OpenRecord(pendingRecord,1)) {
-        for (auto [id,scale] : unverified) {
+    if (io->OpenRecord(pendingRecord, 1)) {
+        for (auto [id, scale] : unverified) {
             io->WriteRecordData(id);
             io->WriteRecordData(scale);
         }
     }
 }
 inline void loadOpened(const F4SE::SerializationInterface* io) {
-    std::lock_guard lock(openedMutex);
-    ledger = {};
+    std::lock_guard lock(visitedMutex);
+    triedActors.clear();
     resetIDs.clear();
     resetsPending = false;
     unverified.clear();
     std::uint32_t type = 0, version = 0, length = 0;
     while (io->GetNextRecordInfo(type, version, length)) {
-        if (version != 1 || (type != openedRecord && type != wonRecord &&
-            type != missRecord && type != pendingRecord)) continue;
-        unsigned stride = type == pendingRecord ? 8 : 4;
-        for (unsigned i=0; i<length/stride; ++i) {
+        if (version != 1 || (type != triedRecord && type != pendingRecord)) continue;
+        const unsigned stride = type == pendingRecord ? 8 : 4;
+        for (unsigned i = 0; i < length / stride; ++i) {
             std::uint32_t id = 0, scale = 0;
             if (io->ReadRecordData(id) != sizeof(id)) break;
             if (type == pendingRecord && io->ReadRecordData(scale) != sizeof(scale)) break;
@@ -876,14 +796,15 @@ inline void loadOpened(const F4SE::SerializationInterface* io) {
             if (type == pendingRecord) {
                 if (*resolved >= 0xFF000000 && unverified.size() < encounter::maxPrepared)
                     unverified[*resolved] = scale;
-            } else if (type == openedRecord) ledger.opened.insert(*resolved);
-            else ledger.rolls[*resolved] = type == wonRecord;
+            } else if (triedActors.size() < encounter::maxRememberedActors) {
+                triedActors.insert(*resolved);
+            }
         }
     }
 }
 inline void revertOpened(const F4SE::SerializationInterface*) {
-    std::lock_guard lock(openedMutex);
-    ledger = {};
+    std::lock_guard lock(visitedMutex);
+    triedActors.clear();
     resetIDs.clear();
     resetsPending = false;
     unverified.clear();
@@ -895,23 +816,31 @@ inline void registerSerialization() {
         io->SetLoadCallback(loadOpened);
         io->SetRevertCallback(revertOpened);
     } else {
-        REX::WARN("Loot Midget: no serialization, used containers will not persist");
+        REX::WARN("Loot Midget: no serialization; encounter anti-repeat state will not persist");
     }
 }
 inline void loadConfig(const settings::Values& values) {
     burst::enabled = settings::number(values, "lootmidget:bMidgetBurst", 1, 0, 1) != 0;
     enabled = settings::number(values, "lootmidget:bLootMidgets", 0, 0, 1) != 0;
-    constexpr std::array<const char*, lootbeams::midget::sourceCount> keys{
-        "lootmidget:iChanceDresser", "lootmidget:iChanceAmmo", "lootmidget:iChanceTrash",
-        "lootmidget:iChanceMailbox", "lootmidget:iChanceOther"};
+    constexpr std::array<const char*, lootbeams::midget::enemyCategoryCount> keys{
+        "lootmidget:iChanceRaider", "lootmidget:iChanceGunner", "lootmidget:iChanceBrotherhood",
+        "lootmidget:iChanceSynth", "lootmidget:iChanceSuperMutant", "lootmidget:iChanceFeralGhoul",
+        "lootmidget:iChanceDLC", "lootmidget:iChanceRobots"};
     for (std::size_t i = 0; i < keys.size(); ++i) {
         chances[i] = static_cast<unsigned>(settings::number(values, keys[i], 5, 0, 100));
     }
     sizePercent = static_cast<unsigned>(settings::number(values, "lootmidget:iLootMidgetSize", 20, 20, 100));
     debug = settings::number(values, "main:bDebugLog", 0, 0, 1) != 0;
-    if (!enabled) { clearPlans(); burst::clear(); }
-    REX::INFO("Loot Midgets: {}, chances {}/{}/{}/{}/{}%, size {}%", enabled ? "enabled" : "disabled",
-              chances[0], chances[1], chances[2], chances[3], chances[4], sizePercent);
+    if (!enabled) {
+        clearPlans();
+        burst::clear();
+    } else {
+        nextScan = {};
+    }
+    REX::INFO("Loot Midgets: {}, encounter chances Raider/Gunner/Brotherhood/Synth/Mutant/Ghoul/DLC/Robots "
+              "{}/{}/{}/{}/{}/{}/{}/{}, size {}%, burst {}",
+              enabled ? "enabled" : "disabled", chances[0], chances[1], chances[2], chances[3],
+              chances[4], chances[5], chances[6], chances[7], sizePercent, burst::enabled ? "on" : "off");
 }
 inline void clear() {
     session = false;
@@ -932,9 +861,9 @@ inline void begin(const settings::Values& values) {
     loadConfig(values);
     buildCatalog();
     buildSpawnList();
-    REX::INFO("Loot Midgets: QuickLoot HUD container-open trigger ready");
+    REX::INFO("Loot Midgets: hostile encounter scanner v1 (750ms scan, {}u group radius)", encounter::groupRadius);
     {
-        std::lock_guard lock(openedMutex);
+        std::lock_guard lock(visitedMutex);
         std::erase_if(unverified, [](auto& entry) {
             auto actor = RE::TESForm::GetFormByID<RE::Actor>(entry.first);
             if (!actor || actor->IsDeleted() || !actor->IsCreated()) return true;
@@ -953,24 +882,9 @@ inline void begin(const settings::Values& values) {
     session = true;
 }
 inline void tick() {
-    if (!session) return;
     registerSink();
+    if (!session) return;
     auto now = Clock::now();
-    if (enabled && now>=nextCatalogRetry) {
-        nextCatalogRetry=now+5s;
-        if (!catalogReady) buildCatalog();
-        const auto previousGroups=spawnGroups.size();
-        if (spawnGroups.empty()) buildSpawnList();
-        if (catalogReady && !spawnGroups.empty()) {
-            if (previousGroups==0 || catalogWarningIssued)
-                REX::INFO("Loot Midget catalog ready: {} factions, {} ranged and {} melee weapons",
-                          spawnGroups.size(),rangedWeapons.size(),meleeWeapons.size());
-            catalogWarningIssued=false;
-        } else if (!catalogWarningIssued) {
-            REX::WARN("Loot Midgets enabled but NPC/weapon catalogs are not ready; retrying");
-            catalogWarningIssued=true;
-        }
-    }
     auto player = RE::PlayerCharacter::GetSingleton();
     if (player && enabled) {
         if (now >= nextRegister) {
@@ -1092,7 +1006,7 @@ class DeathSink final : public RE::BSTEventSink<RE::TESDeathEvent> {
                 auto ref = handle.get();
                 auto actor = ref ? ref->As<RE::Actor>() : nullptr;
                 if (actor && namedMidget(*actor)) {
-                    std::lock_guard lock(openedMutex);
+                    std::lock_guard lock(visitedMutex);
                     if (!unverified.contains(actor->GetFormID())) queueDeath(handle);
                 }
             });
@@ -1101,18 +1015,19 @@ class DeathSink final : public RE::BSTEventSink<RE::TESDeathEvent> {
     }
 };
 inline DeathSink deathSink;
+inline bool deathRegistered = false;
+inline Clock::time_point nextSinkRetry{};
 inline void registerSink() {
-    const auto now=Clock::now();
-    if (nextSinkRetry.time_since_epoch().count() && now<nextSinkRetry) return;
-    nextSinkRetry=now+250ms;
-    if (!deathRegistered) if (auto source=RE::TESDeathEvent::GetEventSource()) {
-        source->RegisterSink(&deathSink); deathRegistered=true;
-        REX::INFO("Loot Midget death listener registered");
+    const auto now = Clock::now();
+    if (nextSinkRetry.time_since_epoch().count() && now < nextSinkRetry) return;
+    nextSinkRetry = now + 2s;
+    if (!deathRegistered) {
+        if (auto source = RE::TESDeathEvent::GetEventSource()) {
+            source->RegisterSink(&deathSink);
+            deathRegistered = true;
+            REX::INFO("Loot Midget death listener registered");
+        }
     }
     registerResetSink();
-    if (!quickLootRegistered) if (auto source=findQuickLootOpenSource()) {
-        source->RegisterSink(&quickLootOpenSink); quickLootRegistered=true;
-        REX::INFO("Loot Midget QuickLoot HUD-open listener registered");
-    }
 }
 }  // namespace lootmidget
