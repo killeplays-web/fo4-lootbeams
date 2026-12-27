@@ -4,6 +4,7 @@
 #include <optional>
 #include <unordered_set>
 #include <vector>
+#include <unordered_map>
 
 namespace lootbeams::deathdrop {
 // Stack indices and engine pointers are valid only for the current inventory read.
@@ -36,7 +37,7 @@ inline bool hasEquipped(const Stacks& stacks, const Identity& key) {
 }
 inline bool readable(const Stacks& stacks) {
     return stacks.size() <= 32 &&
-           std::all_of(stacks.begin(), stacks.end(), [](const auto& s) { return s.count != 0; });
+           std::all_of(stacks.begin(), stacks.end(), [](const auto& s) { return s.count != 0 && s.count <= 32767; });
 }
 
 struct SparePlan {
@@ -109,7 +110,40 @@ constexpr bool creatureLoot(bool creature, bool bug, bool humanoid, bool robot) 
     return (creature || bug) && !humanoid && !robot;
 }
 
+using Inventory = std::unordered_map<std::uint32_t, Stacks>;
+
+// Verify a debit against every identity, allowing the engine to reorder stacks.
+inline bool debited(Stacks expected, std::size_t index, std::uint32_t n, const Stacks& after) {
+    if (!readable(expected) || index >= expected.size() || !n || n > expected[index].count) return false;
+    expected[index].count -= n;
+    if (!expected[index].count) expected.erase(expected.begin() + index);
+    return SparePlan{expected, {}}.matches(after);
+}
+
+inline bool worldMatch(const Stacks& before, const Stacks& now, const Identity& world) {
+    if (!readable(before) || !readable(now) || world.quest) return false;
+    auto count = total(before, world);
+    return count && total(now, world) == count - 1;
+}
+
+// An ambiguous hand protects its own identity. Other stacks remain independent.
+inline unsigned availableLoot(const Stack& s, const Stacks& now, const Stacks& before,
+                              bool armor, bool confirmed, bool settled) {
+    if (s.key.quest || !s.count || !readable(now) || !readable(before)) return 0;
+    if (armor) return s.count;
+    const auto had = total(before, s.key);
+    const auto left = total(now, s.key);
+    if (!left || (had && left > had)) return 0;
+    if (s.equipped) return s.count - 1;
+    if (!hasEquipped(before, s.key) || hasEquipped(now, s.key) || confirmed) return s.count;
+    if (settled && left == had) return s.count;
+    return std::min(s.count, left - 1);
+}
+
 struct DeathGuard {
+    Inventory equipped;
+    std::uint64_t since{};
+    bool observed{};
     std::unordered_set<std::uint32_t> reserved;
     bool identified = false;
     std::optional<LiveHand> hand;

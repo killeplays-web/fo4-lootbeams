@@ -332,7 +332,8 @@ inline std::array<Placed*, 40> renderList{};
 inline unsigned renderCount = 0;
 struct Recovery {
     unsigned attempts = 0;
-    Clock::time_point expires{};
+    Clock::time_point expires{}, retry{}, healthy{};
+    bool fallback = false;
 };
 inline std::unordered_map<Key, Recovery> recoveries;
 inline void resetLate(Placed& b) {
@@ -498,7 +499,11 @@ inline bool updatePlaced(Placed& b, Key key, unsigned tier, RE::TESObjectREFR& i
     auto loaded = b.ref->Get3D();
     if (loaded && loaded->parent) {
         auto root = loaded;
-        recoveries.erase(key);
+        if (auto it = recoveries.find(key); it != recoveries.end()) {
+            auto& rec = it->second;
+            if (rec.healthy == Clock::time_point{}) rec.healthy = now;
+            if (now - rec.healthy >= std::chrono::seconds(2)) recoveries.erase(it);
+        }
         auto identity = reinterpret_cast<std::uintptr_t>(root);
         bool freshRoot = b.styledRoot != identity;
         if (freshRoot) {
@@ -585,27 +590,20 @@ inline bool updatePlaced(Placed& b, Key key, unsigned tier, RE::TESObjectREFR& i
         if (now - b.assigned <= std::chrono::seconds(3)) {
             return true;
         }
-        // Unattached distant objects are normal; recover only nearby objects
-        // with a loaded weapon in the scene, at most twice per 30s per key.
-        auto near = d < 600.f;
-        auto weaponRoot = item.Get3D();
-        if (near && weaponRoot && weaponRoot->parent) {
-            auto& rec = recoveries[key];
-            if (now >= rec.expires) {
-                rec = {0, now + std::chrono::seconds(30)};
-            }
-            if (rec.attempts < 2) {
-                ++rec.attempts;
-                REX::WARN("Recovering unattached beam {:08X}, attempt {}", b.ref->GetFormID(), rec.attempts);
-                offPlaced(b);
-                return false;
-            }
-        }
-        if (!b.warned) {
-            b.warned = true;
-            REX::WARN("Native beam {:08X} not attached (3D {}, nearby {})", b.ref->GetFormID(),
-                      loaded != nullptr, near);
-        }
+        if (!weapon3D || !weapon3D->parent) return true;
+        auto& rec = recoveries[key];
+        rec.healthy = {};
+        rec.expires = now + std::chrono::seconds(60);
+        ++rec.attempts;
+        rec.fallback = rec.attempts > 2;
+        rec.retry = now + std::chrono::milliseconds(400 * rec.attempts);
+        REX::WARN("Beam target {:08X} pool {:08X} distance {:.0f} 3D {} sameCell {} attempt {} fallback {}",
+                  item.GetFormID(), b.ref->GetFormID(), d, loaded != nullptr,
+                  b.ref->GetParentCell() == cell, rec.attempts, rec.fallback);
+        offPlaced(b);
+        // Prefer another slot while the engine releases this reference.
+        b.available = now + std::chrono::seconds(2);
+        return false;
     }
     return true;
 }

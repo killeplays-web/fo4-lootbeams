@@ -35,6 +35,9 @@ struct Events final : RE::BSTEventSink<RE::TESObjectLoadedEvent>,
             deathdrop::recordChange({e.oldContainerFormID, e.baseObjectFormID, false});
             deathdrop::recordChange({e.newContainerFormID, e.baseObjectFormID, false});
         }
+        if (e.oldContainerFormID && !e.newContainerFormID) {
+            deathdrop::recordChange({e.oldContainerFormID, e.baseObjectFormID, false, e.referenceFormID});
+        }
         queue({e.referenceFormID, e.newContainerFormID != 0,
                e.oldContainerFormID != 0 && !e.newContainerFormID});
         return RE::BSEventNotifyControl::kContinue;

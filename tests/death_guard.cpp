@@ -125,4 +125,20 @@ int main() {
     switched.remember(1, true);
     switched.remember(2, true);
     check(switched.conflict && !switched.allows(2, false));
+
+    const Stacks original{{gun, 3, true}, {other, 1, false}, {legendary, 1, false}};
+    const Stacks after{{legendary, 1, false}, {gun, 2, false}, {other, 1, false}};
+    check(worldMatch(original, after, gun));
+    check(!worldMatch(original, after, other));
+    check(!worldMatch(original, original, gun));
+    check(availableLoot(after[1], after, original, false, true, true) == 2);
+    check(availableLoot(after[1], after, original, false, false, true) == 1);
+    check(availableLoot(original[0], original, original, false, false, true) == 2);
+    check(availableLoot({legendary, 1, true}, original, {}, true, false, true) == 1);
+    check(!availableLoot({quest, 1, true}, original, {}, true, false, true));
+    check(debited(after, 0, 1, {after[2], after[1]}));
+    check(!debited(after, 0, 1, {after[0], after[1]}));
+    check(!debited(after, 1, 3, {}));
+    check(!debited(after, 3, 1, after));
+    check(!readable({{gun, 65536, false}}));
 }
