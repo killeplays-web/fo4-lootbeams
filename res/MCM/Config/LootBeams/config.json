@@ -20,6 +20,15 @@
       }
     },
     {
+      "id": "bWeaponNameColors:Main",
+      "text": "Weapon rarity colors",
+      "help": "Color weapon names in the optional B21 MultiStars Test 4 menu patch. Uses the active beam palette. Ambiguous names keep their menu color.",
+      "type": "switcher",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
       "id": "iHeightPercent:Main",
       "text": "Beam height (%)",
       "help": "Adjust beam height. Default 75%.",

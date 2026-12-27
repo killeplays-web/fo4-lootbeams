@@ -771,6 +771,12 @@ class QuickLootSink final : public RE::BSTEventSink<RE::QuickContainerStateEvent
             RE::BSTEventSource<RE::QuickContainerStateEvent>*) override {
         const auto e = epoch.load();
         const auto& state = event.optionalValue;
+        if (weaponui::enabled) {
+            RE::ObjectRefHandle owner{};
+            if (session && state && !state->isLocked && state->containerRef)
+                owner = state->inventoryRef ? state->inventoryRef : state->containerRef;
+            weaponui::target(owner);
+        }
         if (!session || !state || state->isLocked || !state->containerRef ||
             (static_cast<RE::QuickContainerMode>(state->mode.get()) != RE::QuickContainerMode::kLoot &&
              static_cast<RE::QuickContainerMode>(state->mode.get()) != RE::QuickContainerMode::kStealing)) {

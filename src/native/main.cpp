@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <RE/Fallout.h>
+#include <RE/B/BarterMenu.h>
+#include <RE/C/ContainerMenu.h>
+#include <RE/E/ExamineMenu.h>
+#include <Scaleform/G/GFx_FunctionHandler.h>
+#include <Scaleform/G/GFx_Movie.h>
+#include <Scaleform/G/GFx_Value.h>
+#include "lootbeams/menu_color.hpp"
 #include <RE/B/bhkPickData.h>
 #include <RE/C/COL_LAYER.h>
 #include "lootbeams/encounter.hpp"
@@ -136,6 +143,7 @@ void calibrate() {
     REX::INFO("Calibrated {} weapon base forms", count);
 }
 #include "loot_options.inc"
+#include "menu_color.inc"
 #include "loot_midget.hpp"
 void scan(std::chrono::steady_clock::time_point now);
 #include "tracking.inc"
@@ -213,6 +221,9 @@ void applySettings(settings::Values values) {
     currentSettings = std::move(values);
     visual::loadConfig(currentSettings);
     options.load(currentSettings);
+    weaponui::enabled = settings::number(currentSettings, "main:bWeaponNameColors", 1, 0, 1) != 0;
+    weaponui::debug = settings::number(currentSettings, "main:bDebugLog", 0, 0, 1) != 0;
+    weaponui::reset();
     lootmidget::loadConfig(currentSettings);
 
     nextSelection = {};
@@ -252,6 +263,7 @@ void loop() {
                 resetTracking();
                 return;
             }
+            weaponui::tick(*ui, *player, now);
             lootmidget::tickVoicePitch();
             if (ui->menuMode > 0) {
                 visual::lateSession.store(false, std::memory_order_release);
@@ -337,6 +349,7 @@ void message(F4SE::MessagingInterface::Message* m) {
         visual::weaponAnchors.clear();
         deathdrop::clear();
         lootmidget::clear();
+        weaponui::reset();
         resetTracking();
         break;
     case F4SE::MessagingInterface::kPostLoadGame:
@@ -371,6 +384,8 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se) {
     if (!messaging->RegisterListener(message)) {
         return false;
     }
+    if (auto sf = F4SE::GetScaleformInterface(); !sf || !sf->Register("LootBeams", weaponui::install))
+        REX::WARN("Weapon name color callback unavailable");
     lootmidget::registerSerialization();
     if (settings::number(settings::read(), "main:bLatePlacedSync", 1, 0, 1)) {
         visual::installLatePlacedHook();
