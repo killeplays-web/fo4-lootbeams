@@ -11,14 +11,20 @@ inline std::atomic_bool enabled{};
 inline RE::ObjectRefHandle hud;
 inline unsigned hudRevision{};
 inline Time::time_point next{};
-inline bool debug{};
+inline std::array<Time::time_point,count> nextWarm{};
+inline std::atomic_bool debug{};
+inline std::array<std::atomic_uint,count> lookupLogs{};
+inline void request(Page page) {
+    requests.fetch_or(1u << static_cast<unsigned>(page), std::memory_order_relaxed);
+}
 inline void reset() {
     std::lock_guard guard(mutex);
     cache = {};
-    requests = 0;
+    requests = 1u << pip;  // Build the player's index before the Pip-Boy asks.
     hud = {};
     ++hudRevision;
     next = {};
+    nextWarm = {};
 }
 inline void target(RE::ObjectRefHandle owner) {
     std::lock_guard guard(mutex);
@@ -26,6 +32,7 @@ inline void target(RE::ObjectRefHandle owner) {
     hud = owner;
     ++hudRevision;
     cache[quick].entries.clear();
+    if (owner.get_handle()) request(quick);  // QuickLoot state arrives before its rows render.
 }
 class Lookup final : public Scaleform::GFx::FunctionHandler {
 public:
@@ -36,12 +43,19 @@ public:
             !p.args[0].IsString() || !p.args[1].IsString()) return;
         const auto kind = p.args[0].GetString();
         const auto name = p.args[1].GetString();
-        if (!kind || !kind[0] || kind[1] || !name || !*name) return;
+        if (!kind || !kind[0] || kind[1] || kind[0] < '0' || kind[0] > '4' || !name || !*name) return;
         const auto page = static_cast<unsigned>(kind[0] - '0');
-        if (page >= count) return;
-        requests.fetch_or(1u << page);
-        std::lock_guard guard(mutex);
-        *p.retVal = cache[page].lookup(name);
+        request(static_cast<Page>(page));
+        int value = unchanged;
+        {
+            std::lock_guard guard(mutex);
+            value = cache[page].lookup(name);
+        }
+        *p.retVal = value;
+        if (debug.load(std::memory_order_relaxed)) {
+            const auto seen = lookupLogs[page].fetch_add(1, std::memory_order_relaxed);
+            if (seen < 12) REX::INFO("WeaponColor query: page {} name [{}] -> {}", page, name, value);
+        }
     }
 };
 inline bool F4SEAPI install(Scaleform::GFx::Movie* movie, Scaleform::GFx::Value* plugin) {
@@ -87,9 +101,35 @@ inline void collect(RE::TESObjectREFR& owner, Index& index) {
     }
 }
 inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) {
-    if (!enabled || now < next || !requests.load()) return;
-    const unsigned pages = requests.exchange(0);
-    next = now + 350ms;
+    if (!enabled) return;
+
+    // Warm active menu pages before Scaleform first requests a row color. The
+    // callback also queues a scan on demand; these timers keep changed stacks
+    // and containers fresh while their menus remain open.
+    if (ui.menuMode > 0 && now >= nextWarm[pip]) {
+        request(pip);
+        nextWarm[pip] = now + 1500ms;
+    }
+    if (auto menu = ui.GetMenu<RE::ContainerMenu>(); menu && menu->OnStack() && now >= nextWarm[container]) {
+        request(container);
+        nextWarm[container] = now + 750ms;
+    }
+    if (auto menu = ui.GetMenu<RE::BarterMenu>(); menu && menu->OnStack() && now >= nextWarm[barter]) {
+        request(barter);
+        nextWarm[barter] = now + 750ms;
+    }
+    if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack() && now >= nextWarm[examine]) {
+        request(examine);
+        nextWarm[examine] = now + 750ms;
+    }
+    if (hud.get_handle() && now >= nextWarm[quick]) {
+        request(quick);
+        nextWarm[quick] = now + 750ms;
+    }
+
+    if (now < next || !requests.load(std::memory_order_relaxed)) return;
+    const unsigned pages = requests.exchange(0, std::memory_order_relaxed);
+    next = now + 250ms;
     for (unsigned i=0; i<count; ++i) {
         if (!(pages & (1u << i))) continue;
         Index result;
@@ -116,10 +156,9 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
             collect(player,result);
         } else {
             auto both = [&](RE::ObjectRefHandle handle) {
-                if (auto other = handle.get(); other && !other->IsDeleted()) {
-                    collect(player,result);
-                    if (other.get() != &player) collect(*other,result);
-                }
+                collect(player,result);
+                if (auto other = handle.get(); other && !other->IsDeleted() && other.get() != &player)
+                    collect(*other,result);
             };
             if (i == container) {
                 if (auto menu = ui.GetMenu<RE::ContainerMenu>(); menu && menu->OnStack())
@@ -130,7 +169,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         }
         std::lock_guard guard(mutex);
         if (i == quick && revision != hudRevision) continue;
-        if (debug && result.entries.size() != cache[i].entries.size())
+        if (debug.load(std::memory_order_relaxed))
             REX::INFO("Weapon name colors: page {} indexed {} labels",i,result.entries.size());
         cache[i] = std::move(result);
     }
