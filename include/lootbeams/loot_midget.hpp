@@ -41,31 +41,50 @@ constexpr DifficultyMultipliers difficultyMultipliers(int difficulty) {
 constexpr bool shouldResize(unsigned current, unsigned requested) {
     return requested >= 20 && requested < 100 && current != requested;
 }
-// Encounter chance is shared by all templates in a faction/race family.
-enum class EnemyCategory : unsigned {
-    raider, gunner, brotherhood, synth, superMutant, feralGhoul, dlc, count
+// Loot container categories, matched on the model path so game language does not matter.
+enum class Source : unsigned { dresser, ammo, trash, mailbox, other };
+inline constexpr unsigned sourceCount = 5;
+struct RobotTemplate {
+    std::uint32_t formID;
+    std::string_view label;
 };
-inline constexpr unsigned enemyCategoryCount = static_cast<unsigned>(EnemyCategory::count);
-inline constexpr std::array<const char*, enemyCategoryCount> enemyCategoryNames{
-    "Raider", "Gunner", "Brotherhood", "Synth", "Super Mutant", "Feral Ghoul", "DLC humanoid"
-};
-constexpr unsigned categoryFor(std::string_view label) {
-    if (label == "Raider") return static_cast<unsigned>(EnemyCategory::raider);
-    if (label == "Gunner") return static_cast<unsigned>(EnemyCategory::gunner);
-    if (label == "Brotherhood") return static_cast<unsigned>(EnemyCategory::brotherhood);
-    if (label == "Synth") return static_cast<unsigned>(EnemyCategory::synth);
-    if (label == "Super Mutant") return static_cast<unsigned>(EnemyCategory::superMutant);
-    if (label == "Feral Ghoul") return static_cast<unsigned>(EnemyCategory::feralGhoul);
-    return static_cast<unsigned>(EnemyCategory::dlc);
-}
-constexpr std::uint32_t familyKey(std::string_view label) {
-    // FNV-1a key groups one exact faction/race family while the MCM chance
-    // category may intentionally be shared (e.g. all DLC humanoids).
-    std::uint32_t hash = 2166136261u;
-    for (unsigned char ch : label) {
-        hash ^= ch;
-        hash *= 16777619u;
+// Base-game robot NPC templates, grouped separately so robot variants are
+// selectable without inheriting the larger Gunner NPC pool.
+inline constexpr std::array<RobotTemplate, 12> robotTemplates{{
+    {0x00121D51, "Assaultron"},
+    {0x00121D52, "Assaultron"},
+    {0x00179C61, "Assaultron"},
+    {0x00179C67, "Assaultron"},
+    {0x000D8418, "Assaultron"},
+    {0x001C246B, "Assaultron"},
+    {0x001CFB13, "Assaultron"},
+    {0x0022CDF7, "Assaultron"},
+    {0x0022CDF8, "Assaultron"},
+    {0x0022CDF9, "Assaultron"},
+    {0x0022CDFA, "Assaultron"},
+    {0x0021DDBE, "Major Gutsy"},
+}};
+constexpr std::string_view robotGroup(std::uint32_t formID) {
+    for (const auto& robot : robotTemplates) {
+        if (robot.formID == formID) return robot.label;
     }
-    return hash;
+    return {};
+}
+// Feral Ghouls are kept unarmed. Other supported humanoid templates can receive a
+// randomly selected ranged or melee weapon from the LootBeams catalog.
+constexpr bool supportsRandomWeapon(std::string_view label) {
+    return label != "Feral Ghoul" && label != "Assaultron" && label != "Major Gutsy";
+}
+inline Source sourceFor(std::string_view modelPath) {
+    std::string path(modelPath);
+    for (auto& c : path) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    const auto has = [&](const char* word) { return path.find(word) != std::string::npos; };
+    if (has("mailbox") || has("postbox")) return Source::mailbox;
+    if (has("trash") || has("garbage") || has("dumpster") || has("wastebasket")) return Source::trash;
+    if (has("ammo")) return Source::ammo;
+    if (has("dresser") || has("cabinet") || has("desk") || has("wardrobe")) return Source::dresser;
+    return Source::other;
 }
 }  // namespace lootbeams::midget
