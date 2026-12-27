@@ -388,8 +388,9 @@ inline void drop(RE::Actor& actor, DeathGuard guard) {
     guard.creature = creatureInventory(actor);
     checkChanges(actor.GetFormID(), guard);
     if (!guard.canDrop()) {
-        REX::INFO("Death drop {:08X}: hand weapon unknown, leaving inventory intact", actor.GetFormID());
-        return;
+        REX::WARN("Death drop {:08X}: no equipped identity confirmed; protecting equipped/reserved bases "
+                  "and processing independent inventory stacks",
+                  actor.GetFormID());
     }
     for (auto id : guard.reserved) {
         if (!guard.hand || guard.hand->base != id || guard.conflict) {

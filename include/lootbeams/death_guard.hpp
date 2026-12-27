@@ -118,14 +118,18 @@ struct DeathGuard {
     std::optional<std::uint64_t> creatureRevision;
     bool canDrop() const { return identified || creature; }
 
+    // Identification is required only to reconcile a possibly vanilla-dropped
+    // equipped base. Unrelated, unreserved inventory bases remain independently
+    // eligible; their own stack-level checks still reject equipped/quest stacks.
+    bool allows(std::uint32_t id, bool equipped) const {
+        return !equipped && !reserved.contains(id);
+    }
+
     void remember(std::uint32_t id, bool primary) {
         if (!id) return;
         reserved.insert(id);
         identified |= primary;
         if (primary && hand && hand->base != id) conflict = true;
-    }
-    bool allows(std::uint32_t id, bool equipped) const {
-        return canDrop() && !equipped && !reserved.contains(id);
     }
 };
 }  // namespace lootbeams::deathdrop

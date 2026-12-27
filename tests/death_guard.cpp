@@ -4,15 +4,22 @@ using lootbeams::deathdrop::DeathGuard;
 void check(bool ok) { if (!ok) std::abort(); }
 int main() {
     DeathGuard guard;
-    check(!guard.allows(1, false));  // no positive identification
-    guard.remember(3, false);        // grenade alone is insufficient
-    check(!guard.allows(1, false));
+    check(guard.allows(1, false));   // unrelated spare remains independently eligible
+    guard.remember(3, false);        // grenade does not reserve unrelated weapon bases
+    check(guard.allows(1, false));
     guard.remember(1, true);
     check(!guard.allows(1, true));
     check(!guard.allows(1, false));  // cleared flag or ambiguous second stack
     check(!guard.allows(3, false));
-    check(guard.allows(2, false));   // spare
+    check(guard.allows(2, false));   // unrelated spare
     check(!guard.allows(2, true));   // equipped after snapshot
+
+    DeathGuard unknownHand;
+    unknownHand.reserved.insert(0x100);  // hand/base identity remains ambiguous
+    check(!unknownHand.canDrop());
+    check(!unknownHand.allows(0x100, false)); // never touch the ambiguous base
+    check(unknownHand.allows(0x200, false));  // unrelated eligible inventory can proceed
+    check(!unknownHand.allows(0x200, true));  // independently reject equipped stacks
     auto pending = guard;
     pending.remember(2, true);
     check(!pending.allows(1, false) && !pending.allows(2, false));
