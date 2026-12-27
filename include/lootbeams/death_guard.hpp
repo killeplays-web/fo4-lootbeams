@@ -74,6 +74,7 @@ struct LiveHand {
     std::uint32_t base{};
     Stacks before;
     std::uint64_t revision{};
+    std::optional<Identity> actual;
 
     // Only the equipped identity may have lost a copy, and only one. Changes to
     // other identities or new identities are rejected.
@@ -81,7 +82,7 @@ struct LiveHand {
         if (!base || !readable(before) || !readable(now)) return {};
         const Stack* hand = nullptr;
         for (auto& s : before) {
-            if (!s.equipped) continue;
+            if (actual ? s.key != *actual : !s.equipped) continue;
             if (hand && hand->key != s.key) return {};
             hand = &s;
         }
