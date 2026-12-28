@@ -35,14 +35,13 @@ inline void addLegendary(Index& index, std::string_view label,
     if (!object || !extra) return;
     const auto* api = legendaryapi::get();
     auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
+    auto vanilla = const_cast<RE::ExtraDataList*>(extra)->GetLegendaryMod();
     int stars = 0;
     if (api) {
         if (instance && api->itemStarsOf) stars = api->itemStarsOf(object, extra, instance);
         else if (api->itemStars) stars = api->itemStars(object, extra);
     }
-    if (stars <= 0) {
-        if (const auto vanilla = const_cast<RE::ExtraDataList*>(extra)->GetLegendaryMod()) stars = 1;
-    }
+    if (stars <= 0 && vanilla) stars = 1;
     index.addItemStars(label, std::clamp(stars, 0, 5));
     bool foundEffect = false;
     if (instance && instance->values && api && api->starSlot) {
@@ -50,21 +49,22 @@ inline void addLegendary(Index& index, std::string_view label,
             if (entry.disabled) continue;
             auto mod = RE::TESForm::GetFormByID<RE::BGSMod::Attachment::Mod>(entry.objectID);
             if (!mod) continue;
-            const int slot = std::clamp(api->starSlot(mod), 0, 5);
+            const int reported = api->starSlot(mod);
+            const int slot = std::clamp(reported > 0 ? reported : (mod == vanilla ? 1 : 0), 0, 5);
             if (const auto name = mod->GetFullName(); name && *name) {
                 // Record zero-star mods too. The inspect cache uses membership
                 // to distinguish "this item's effect has no stars" from "not
-                // this item's effect; try the workbench cache".
+                // this item's effect; try the workbench cache". A vanilla
+                // legendary OMOD is promoted to one star when B21 does not
+                // recognize its slot.
                 index.addEffectStars(name, slot);
                 foundEffect |= slot > 0;
             }
         }
     }
-    if (!foundEffect) {
-        if (const auto vanilla = const_cast<RE::ExtraDataList*>(extra)->GetLegendaryMod()) {
-            if (const auto name = vanilla->GetFullName(); name && *name)
-                index.addEffectStars(name, 1);
-        }
+    if (!foundEffect && vanilla) {
+        if (const auto name = vanilla->GetFullName(); name && *name)
+            index.addEffectStars(name, 1);
     }
 }
 inline void reset() {
