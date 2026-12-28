@@ -1,11 +1,13 @@
 // Only cloned legendary mote and halo cards are drawn. No game references,
-// shader edits, lights, collision bodies or persistent effects.
+// shared shader edits, lights, collision bodies or persistent effects.
 namespace burst {
 struct Effect {
     std::array<visual::Beam, 8> cards{};
     RE::NiPoint3 origin{};
     float age = 0;
     RE::TESFormID cell = 0;
+    RE::TESFormID actorID = 0;
+    bool reported = false;
 };
 inline std::array<Effect, encounter::maxPrepared> effects{};
 inline bool enabled = true;
@@ -19,46 +21,68 @@ inline void clear() {
 inline void start(RE::Actor& actor, RE::PlayerCharacter& player) {
     if (!enabled || !player.GetParentCell()) return;
     auto free = std::find_if(effects.begin(), effects.end(), [](auto& e){return !e.cell;});
-    if (free == effects.end()) return;
-    auto world = RE::Main::GetWorldRootNode();
+    if (free == effects.end()) {
+        free = std::max_element(effects.begin(),effects.end(),[](auto& a,auto& b){return a.age < b.age;});
+        stop(*free);
+    }
+    // Attach beside the verified actor in its rendered cell. Do not add
+    // effects to the skeleton, or leave an orphan under the world root.
+    auto root = actor.Get3D();
+    auto parent = root ? root->parent : nullptr;
     auto source = visual::model(4);
-    if (!world || !source) return;
+    if (!parent || !source) {
+        REX::WARN("Loot Midget burst {:08X}: missing scene parent or Tier4 mesh",actor.GetFormID());
+        return;
+    }
     auto& effect = *free;
     effect.origin = actor.GetPosition();
+    // The old short flash was centered near the feet, often inside the box.
+    effect.origin.z += std::clamp(float(actor.refScale) * .86f, 38.f, 90.f);
     effect.age = 0;
+    effect.actorID = actor.GetFormID();
+    effect.reported = false;
     effect.cell = player.GetParentCell()->GetFormID();
     if (!effect.cell) return;
     for (auto& card : effect.cards) {
         card.node = visual::clone(source);
-        if (!card.node) { stop(effect); return; }
-        card.parent = RE::NiPointer<RE::NiNode>{world};
+        if (!card.node) {
+            REX::WARN("Loot Midget burst {:08X}: clone failed",effect.actorID);
+            stop(effect);
+            return;
+        }
+        card.parent = RE::NiPointer<RE::NiNode>{parent};
         card.node->SetAppCulled(true);
-        world->AttachChild(card.node.get(), true);
-        if (card.node->parent != world) { stop(effect); return; }
+        parent->AttachChild(card.node.get(), true);
+        if (card.node->parent != parent) {
+            REX::WARN("Loot Midget burst {:08X}: attach failed",effect.actorID);
+            stop(effect);
+            return;
+        }
     }
 }
 inline void tick(RE::PlayerCharacter& player, float dt) {
     for (auto& effect : effects) {
         if (!effect.cell) continue;
-        auto world = RE::Main::GetWorldRootNode();
+        auto parent = effect.cards.front().parent.get();
         auto camera = RE::Main::WorldRootCamera();
-        if (!enabled || !world || !camera || !player.GetParentCell() ||
-            player.GetParentCell()->GetFormID() != effect.cell || effect.age >= .8f) {
+        if (!enabled || !parent || !player.GetParentCell() ||
+            player.GetParentCell()->GetFormID() != effect.cell || effect.age >= encounter::burstDuration) {
             stop(effect);
             continue;
         }
         const float t = effect.age;
         effect.age += dt;
+        if (!camera) continue;
         const auto eye = camera->world.translate;
         const auto pos = effect.origin;
-        const float a = std::atan2(eye.y-pos.y,eye.x-pos.x);
-        const float c = std::cos(a), s = std::sin(a);
-        auto local = visual::uprightLocal(world->world, pos, 1.f);
-        if (!local) { stop(effect); continue; }
-        unsigned group = 0;
+        const auto axes = encounter::billboard({eye.x-pos.x,eye.y-pos.y,eye.z-pos.z});
+        auto local = visual::uprightLocal(parent->world, pos, 1.f);
+        if (!local || !encounter::finite(axes.toward)) { stop(effect); continue; }
+        unsigned group = 0, motes = 0;
         for (auto& card : effect.cards) {
-            if (card.node->parent != world) { stop(effect); break; }
+            if (!card.node || card.node->parent != parent) { stop(effect); break; }
             card.node->local = *local;
+            if (!effect.reported) card.node->CullNode(false);
             card.node->SetAppCulled(false);
             unsigned index = 0;
             for (auto& child : card.node->children) {
@@ -67,34 +91,41 @@ inline void tick(RE::PlayerCharacter& player, float dt) {
                 child->SetAppCulled(k < 2 || k > 5);
                 if (k < 2 || k > 5) continue;
                 auto& tr = child->local;
+                const auto& r = axes.right;
+                const auto& u = axes.up;
+                const auto& v = axes.toward;
+                tr.rotate.entry[0] = {r.x,r.y,r.z,0};
                 if (k == 2) {
-                    // Short warm flash, followed by low expanding dust wisps.
-                    const float life = group ? .46f : .15f;
+                    const float life = group ? .75f : .36f;
                     child->SetAppCulled(t >= life);
                     if (t >= life) continue;
-                    float phase = group * 2.39996323f;
-                    float r = group ? 6 + 50*t : 0;
-                    tr.translate = {r*std::cos(phase), r*std::sin(phase), group ? 3+14*t : 18.f};
-                    tr.scale = group ? .55f + .85f*std::sin(3.14159f*t/life) : 3.6f*(1-t/life);
-                    // Halo geometry starts in XY. Turn the flash toward the viewer.
-                    if (!group) {
-                        tr.rotate.entry[0] = {s,-c,0,0};
-                        tr.rotate.entry[1] = {0,0,1,0};
-                        tr.rotate.entry[2] = {-c,-s,0,0};
-                    }
+                    const float phase = group * 2.39996323f;
+                    const float radius = group ? 11.f + 49.f*t : 0.f;
+                    const float lift = group ? 25.f*t-10.f : 0.f;
+                    tr.translate = {radius*std::cos(phase)+v.x*14.f,radius*std::sin(phase)+v.y*14.f,lift+v.z*14.f};
+                    tr.scale = (group ? 1.45f : 3.2f)*(1.f-t/life);
+                    tr.rotate.entry[1] = {u.x,u.y,u.z,0};
+                    tr.rotate.entry[2] = {-v.x,-v.y,-v.z,0};
                 } else {
-                    const auto mote = encounter::spark(group*3 + k-3, t);
+                    const auto mote = encounter::spark(group*3 + k-3,t);
                     tr.translate = {mote.offset.x,mote.offset.y,mote.offset.z};
                     tr.scale = mote.scale;
-                    tr.rotate.entry[0] = {s,-c,0,0};
-                    tr.rotate.entry[1] = {c,s,0,0};
-                    tr.rotate.entry[2] = {0,0,1,0};
+                    tr.rotate.entry[1] = {v.x,v.y,v.z,0};
+                    tr.rotate.entry[2] = {u.x,u.y,u.z,0};
+                    if (!child->GetAppCulled()) ++motes;
                 }
             }
             RE::NiUpdateData update{};
             update.camera = camera;
             card.node->Update(update);
             ++group;
+        }
+        if (!effect.cell) continue;
+        visual::updateBounds(parent);
+        if (!effect.reported) {
+            REX::INFO("Loot Midget burst {:08X}: {} groups, {} unculled motes, radius {:.1f}, origin ({:.1f},{:.1f},{:.1f})",
+                      effect.actorID,group,motes,effect.cards.front().node->worldBound.fRadius,pos.x,pos.y,pos.z);
+            effect.reported = true;
         }
     }
 }

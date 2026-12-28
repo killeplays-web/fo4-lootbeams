@@ -13,6 +13,17 @@ constexpr float prepareRange = 600;
 // Search several compact rings around the loot source instead of retrying the
 // same six positions twice. Normal and test spawns share these safe probes.
 constexpr unsigned maxPrepared = 2, attempts = 80;
+constexpr unsigned probesPerFrame = 6;
+// A failed placement remains one plan, no matter how many points are sampled.
+// Stop after a successful probe or a frame budget, whichever comes first.
+template<class Probe, class Expired>
+auto searchBatch(unsigned& next, Probe probe, Expired expired) -> decltype(probe(0u)) {
+    for (unsigned n = 0; n < probesPerFrame && next < attempts; ++n) {
+        if (auto spot = probe(next++)) return spot;
+        if (expired()) break;
+    }
+    return {};
+}
 
 enum class Trigger { quickLoot, lockChanged };
 constexpr bool eligible(Trigger trigger, bool locked, bool hasLock) {
@@ -157,7 +168,12 @@ inline Point candidate(Point box, Point player, unsigned n) {
     constexpr float radii[] = {96.f, 144.f, 192.f, 240.f, 288.f};
     const float heading = std::atan2(player.y - box.y, player.x - box.x);
     constexpr unsigned directions = 16;
-    const float angle = heading + offsets[n % directions];
+    // At QuickLoot distance the near arc often intersects the player or lies
+    // behind the camera. Check the flanks first without losing any location.
+    constexpr unsigned flankFirst[] = {9,10,11,12,7,8,13,14,5,6,15,3,4,1,2,0};
+    const unsigned index = n % directions;
+    const float distance = std::hypot(player.y - box.y, player.x - box.x);
+    const float angle = heading + offsets[distance < 176.f ? flankFirst[index] : index];
     const float radius = radii[std::min(n / directions, 4u)];
     return {box.x + radius * std::cos(angle), box.y + radius * std::sin(angle), box.z};
 }
@@ -217,12 +233,26 @@ std::optional<Point> validate(Point p, Point box, Point player,
     return p;
 }
 
+// NiMatrix3 uses columns. Halo cards are XY, motes XZ. Use pitch as well
+// as yaw so the cards do not become edge-on while looking down at a box.
+struct Billboard { Point right, up, toward; };
+inline Billboard billboard(Point delta) {
+    const float xy = std::hypot(delta.x,delta.y);
+    const float d = std::hypot(xy,delta.z);
+    const float c = xy > .001f ? delta.x/xy : 1.f;
+    const float s = xy > .001f ? delta.y/xy : 0.f;
+    const float h = d > .001f ? xy/d : 1.f;
+    const float v = d > .001f ? delta.z/d : 0.f;
+    return {{s,-c,0}, {-c*v,-s*v,h}, {c*h,s*h,v}};
+}
+constexpr float burstDuration = 1.25f;
 struct Spark { Point offset; float scale; };
 inline Spark spark(unsigned i, float age) {
-    const float t = std::clamp(age / .8f, 0.f, 1.f);
+    const float t = std::clamp(age / burstDuration, 0.f, 1.f);
     const float a = i * 2.39996323f;
-    const float r = 3.f + (24 + (i*13)%37)*t*(1.65f-.65f*t);
-    float h = 8.f + (i%5)*3 + (50+(i*19)%63)*t - 60*t*t;
-    return {{r*std::cos(a), r*std::sin(a), std::max(2.f,h)}, (3.5f+i%4)*(1-t)};
+    const float r = 10.f + (32 + (i*13)%41)*t*(1.65f-.65f*t);
+    const float h = (int(i%5)-2)*6.f + (56.f+(i*19)%65)*t - 102.f*t*t;
+    const float fade = std::min(1.f, (1.f-t)*1.8f);
+    return {{r*std::cos(a), r*std::sin(a), h}, (5.f+i%5)*fade};
 }
 } // namespace lootbeams::encounter

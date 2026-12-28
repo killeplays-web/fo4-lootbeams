@@ -146,6 +146,39 @@ int main() {
     expect(!validate(p,box,player,flat,open,freeSpot));
     for (unsigned i=0;i<24;++i) {
         expect(finite(spark(i,.4f).offset) && spark(i,.4f).scale > 0);
-        expect(spark(i,.8f).scale == 0);
+        expect(spark(i,.8f).scale > 0 && spark(i,burstDuration).scale == 0);
+    }
+    unsigned index=0, frames=0;
+    auto last = [](unsigned n)->std::optional<unsigned>{
+        return n+1 == attempts ? std::optional<unsigned>{n} : std::nullopt;
+    };
+    while (index < attempts) {
+        const auto start = index;
+        auto found=searchBatch(index,last,[]{return false;});
+        ++frames;
+        expect(index-start<=probesPerFrame && index>start);
+        expect(bool(found)==(index==attempts));
+    }
+    expect(frames==14);
+    index=0;
+    expect(!searchBatch(index,last,[]{return true;}) && index==1);
+    auto early=[](unsigned n)->std::optional<unsigned>{ if(n==3) return n; return {}; };
+    expect(searchBatch(index,early,[]{return false;})==3 && index==4);
+    Point nearPlayer{95,0,0};
+    const auto flank=candidate(box,nearPlayer,0);
+    expect(flank.x<0 && range(flank,nearPlayer)>72);
+    for(unsigned i=0; i<attempts; ++i) {
+        unsigned matches=0;
+        for(unsigned j=0; j<attempts; ++j)
+            if(range(candidate(box,nearPlayer,i),candidate(box,player,j))<.01f) ++matches;
+        expect(matches==1);
+    }
+    for(Point v : {Point{0,0,0}, Point{0,0,100}, Point{0,0,-20}, Point{17,-90,250}, Point{12,23,0}}) {
+        const auto b=billboard(v);
+        auto dot=[](Point a,Point c){return a.x*c.x+a.y*c.y+a.z*c.z;};
+        for(Point axis : {b.right,b.up,b.toward})
+            expect(finite(axis) && std::abs(dot(axis,axis)-1)<.001f);
+        expect(std::abs(dot(b.right,b.up))<.001f && std::abs(dot(b.up,b.toward))<.001f);
+        expect(std::abs(dot(b.toward,v)-range(v,box))<.001f);
     }
 }

@@ -791,8 +791,7 @@ class QuickLootSink final : public RE::BSTEventSink<RE::QuickContainerStateEvent
             if (auto tasks = F4SE::GetTaskInterface()) {
                 tasks->AddTask([handle,e]() mutable {
                     if (!session || epoch.load() != e || !enabled) return;
-                    if (auto ref = handle.get())
-                        onContainer(ref->GetFormID(), encounter::Trigger::quickLoot);
+                    tryPrompt(handle, Clock::now()+900ms);
                 });
             }
         }
@@ -951,6 +950,7 @@ inline void registerSerialization() {
 }
 inline void loadConfig(const settings::Values& values) {
     burst::enabled = settings::number(values, "lootmidget:bMidgetBurst", 1, 0, 1) != 0;
+    REX::INFO("Loot Midget spawn burst: {}", burst::enabled ? "enabled" : "disabled");
     enabled = settings::number(values, "lootmidget:bLootMidgets", 0, 0, 1) != 0;
     constexpr std::array<const char*, lootbeams::midget::sourceCount> keys{
         "lootmidget:iChanceDresser", "lootmidget:iChanceAmmo", "lootmidget:iChanceTrash",

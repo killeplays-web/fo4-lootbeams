@@ -8,9 +8,15 @@ struct Plan {
     SpawnBase base{};
     RE::TESObjectWEAP* weapon{};
     unsigned attempt{};
+    Clock::time_point queuedAt{Clock::now()};
 };
 inline std::vector<Plan> requested;
 inline encounter::TestRollQueue testRolls;
+struct HudRetry {
+    RE::ObjectRefHandle handle{};
+    Clock::time_point due{}, until{};
+};
+inline HudRetry hudRetry{};
 inline void failPlan(RE::TESFormID id, const char* reason) {
     std::lock_guard lock(openedMutex);
     ledger.finish(id,false);
@@ -22,6 +28,7 @@ inline void clearPlans() {
     requested.clear();
     hudTarget = 0;
     testRolls.clear();
+    hudRetry = {};
 }
 inline void queueTest() {
     if (!session || !enabled) {
@@ -81,35 +88,40 @@ inline void flushResets() {
     std::erase_if(requested,reset);
     if (debug) REX::INFO("Loot Midget: {} reset sources eligible again", ids.size());
 }
-inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
-    if (!session || !enabled) return;
+// False means no roll was consumed and the open HUD target is not ready yet.
+inline bool onContainer(RE::TESFormID id, encounter::Trigger trigger) {
+    if (!session || !enabled) return true;
     flushResets();
     auto player = RE::PlayerCharacter::GetSingleton();
     auto ref = player ? containerRef(id, *player) : nullptr;
-    if (!ref) return;
+    if (!ref) {
+        auto raw = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
+        if (!raw || raw->IsDeleted()) return true;
+        auto base = raw->GetObjectReference();
+        return id >= 0xFF000000 || (base && !base->As<RE::TESObjectCONT>());
+    }
     auto lock = ref->GetLock();
     const bool isLocked = lock && (lock->flags & static_cast<std::uint8_t>(RE::REFR_LOCK::Flags::kLocked));
-    if (!encounter::eligible(trigger, isLocked, lock != nullptr)) return;
+    if (!encounter::eligible(trigger, isLocked, lock != nullptr)) return false;
     // Lock change notifications are global, including distant scripted changes.
-    if (encounter::range(point(ref->GetPosition()), point(player->GetPosition())) > encounter::prepareRange) return;
+    if (encounter::range(point(ref->GetPosition()), point(player->GetPosition())) > encounter::prepareRange) return false;
     auto container = ref->GetObjectReference()->As<RE::TESObjectCONT>();
     const auto model = container->GetModel();
     const auto source = static_cast<unsigned>(midget::sourceFor(model ? model : ""));
     const bool testRoll = testRolls.pending();
     const auto chance = testRolls.chance(chances[source]);
-    if (!chance) return;
+    if (!chance) return true;
     encounter::Outcome result;
     {
         std::lock_guard guard(openedMutex);
-        if (ledger.opened.contains(id)) return;
+        if (ledger.opened.contains(id)) return true;
         if (requested.size() >= 8 || spawnGroups.empty() || !catalogReady) {
-            REX::WARN("Loot Midget {:08X}: queue full or catalog unavailable, no roll", id);
-            return;
+            return false;
         }
         // Both triggers consume the very same ID, including misses. A queued
         // test is spent only when this eligible container reaches its roll.
         result = ledger.start(id, chance, roll);
-        if (result == encounter::Outcome::ignored) return;
+        if (result == encounter::Outcome::ignored) return true;
         if (testRoll) testRolls.consume();
     }
     const bool retry = result == encounter::Outcome::retry;
@@ -122,15 +134,43 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
                   model ? model : "", source, chance, won ? "won" : "miss",
                   testRoll ? " [TEST]" : "");
     }
-    if (!won) return;
+    if (!won) return true;
     auto plan = makePlan(id);
     if (!plan.base.npc) {
         failPlan(id,"no NPC template available");
-        return;
+        return true;
     }
     REX::INFO("Loot Midget source {:08X}: faction {}, NPC {:08X}, weapon {:08X}",
               id, plan.base.label, plan.base.npc->GetFormID(), plan.weapon ? plan.weapon->GetFormID() : 0);
     requested.push_back(std::move(plan));
+    return true;
+}
+
+// Retry transient lock/cell/catalog states while the SAME prompt stays open.
+// All of this runs on the game task, never in the event dispatcher.
+inline void tryPrompt(RE::ObjectRefHandle handle, Clock::time_point until) {
+    const auto key = handle.get_handle();
+    auto ref = handle.get();
+    if (ref && onContainer(ref->GetFormID(), encounter::Trigger::quickLoot)) {
+        if (hudRetry.handle.get_handle() == key) hudRetry = {};
+        return;
+    }
+    if (hudTarget.load() == key && Clock::now() < until) {
+        if (debug && until-Clock::now() > 850ms) REX::INFO("Loot Midget QuickLoot {:08X}: awaiting ready target",key);
+        hudRetry = {handle,Clock::now()+75ms,until};
+    } else if (debug) {
+        REX::INFO("Loot Midget QuickLoot {:08X}: target unavailable, no roll",key);
+    }
+}
+inline void pollPrompt() {
+    if (!hudRetry.handle) return;
+    if (!enabled || Clock::now() >= hudRetry.until || hudTarget.load() != hudRetry.handle.get_handle()) {
+        hudRetry = {};
+    } else if (Clock::now() >= hudRetry.due) {
+        auto pending = hudRetry;
+        hudRetry = {};
+        tryPrompt(pending.handle, pending.until);
+    }
 }
 
 // The cell pick returns a scene node, which can be null for terrain. Use
@@ -339,6 +379,7 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
 inline void frame(RE::PlayerCharacter& player, float dt) {
     if (!session) return;
     flushResets();
+    pollPrompt();
     tickSpawns(player,dt);
     burst::tick(player,dt);
     if (!enabled || requested.empty() || spawns.size() >= encounter::maxPrepared) return;
@@ -351,14 +392,16 @@ inline void frame(RE::PlayerCharacter& player, float dt) {
         requested.erase(requested.begin());
         return;
     }
-    const auto candidate = encounter::candidate(point(ref->GetPosition()),
-                                                 point(player.GetPosition()),plan.attempt++);
-    // One validated position per frame, with the same route checks for MCM tests.
-    if (auto spot = probe(player,*ref,candidate)) {
-        if (!release(player,*ref,plan,*spot)) failPlan(plan.id,"creation or setup failed");
-        requested.erase(requested.begin());
-    } else if (plan.attempt >= encounter::attempts) {
-        failPlan(plan.id,"no safe reachable position");
+    const auto began = Clock::now();
+    const auto box = point(ref->GetPosition()), eye = point(player.GetPosition());
+    auto spot = encounter::searchBatch(plan.attempt, [&](unsigned i) {
+        return probe(player,*ref,encounter::candidate(box,eye,i));
+    }, [&] { return Clock::now()-began >= 850us; });
+    if (spot || plan.attempt >= encounter::attempts) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-plan.queuedAt).count();
+        REX::INFO("Loot Midget {:08X}: {} probes in {} ms, safe spot {}", plan.id,plan.attempt,elapsed,bool(spot));
+        if (!spot) failPlan(plan.id,"no safe reachable position");
+        else if (!release(player,*ref,plan,*spot)) failPlan(plan.id,"creation or setup failed");
         requested.erase(requested.begin());
     }
 }
