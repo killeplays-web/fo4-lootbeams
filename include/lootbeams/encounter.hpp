@@ -114,9 +114,9 @@ inline Point candidate(Point box, Point player, unsigned n) {
     };
     constexpr float radii[] = {96.f, 144.f, 192.f, 240.f, 288.f};
     const float heading = std::atan2(player.y - box.y, player.x - box.x);
-    const float angle = heading + offsets[n % std::size(offsets)];
-    const float radius = radii[std::min<unsigned>(n / std::size(offsets),
-                                                   static_cast<unsigned>(std::size(radii) - 1))];
+    constexpr unsigned directions = 16;
+    const float angle = heading + offsets[n % directions];
+    const float radius = radii[std::min(n / directions, 4u)];
     return {box.x + radius * std::cos(angle), box.y + radius * std::sin(angle), box.z};
 }
 
