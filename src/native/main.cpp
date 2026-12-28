@@ -99,7 +99,7 @@ Stats stats(const Data& d) {
             float(d.value),
             gun ? std::optional<float>(d.ammoCapacity) : std::nullopt,
             gun ? std::optional<float>(d.maxRange) : std::nullopt,
-            gun ? std::optional<float>(std::max(0, int(d.accuracyBonus))) : std::nullopt,
+            gun ? std::optional<float>(static_cast<float>(std::max(0, int(d.accuracyBonus)))) : std::nullopt,
             d.speed > 0 ? std::optional<float>(d.speed) : std::nullopt};
 }
 // Effects listed in the game's legendary rules; filled by Loot Midgets.
