@@ -97,17 +97,17 @@ inline unsigned palette = 0;
 inline float heightPct = 75.f, widthPct = 90.f, haloPct = 100.f, corePct = 100.f, glowPct = 100.f,
              lightPct = 100.f, lightRangePct = 100.f;
 inline constexpr std::array<std::array<Color, 5>, 3> accessibleColors{
-    {{{{0.949020f, 0.949020f, 0.949020f},
+    {{{{1.f, 1.f, 1.f},
        {0.337255f, 0.705882f, 0.913725f},
        {0.901961f, 0.623529f, 0.000000f},
        {0.000000f, 0.447059f, 0.698039f},
        {0.941176f, 0.894118f, 0.258824f}}},
-     {{{0.949020f, 0.949020f, 0.949020f},
+     {{{1.f, 1.f, 1.f},
        {0.337255f, 0.705882f, 0.913725f},
        {0.901961f, 0.623529f, 0.000000f},
        {0.800000f, 0.474510f, 0.654902f},
        {0.941176f, 0.894118f, 0.258824f}}},
-     {{{0.949020f, 0.949020f, 0.949020f},
+     {{{1.f, 1.f, 1.f},
        {0.000000f, 0.619608f, 0.450980f},
        {0.901961f, 0.623529f, 0.000000f},
        {0.835294f, 0.368627f, 0.000000f},
@@ -901,3 +901,4 @@ template <class Snapshot> void tick(const std::vector<Snapshot>& snaps, float dt
     }
 }
 } // namespace lootbeams::visual
+

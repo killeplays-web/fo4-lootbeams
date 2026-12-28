@@ -143,8 +143,8 @@ std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList*
         }
         return rating;
     }
-    if (auto ammo = obj->As<RE::TESAmmo>()) {
-        return loot::byValue(std::max(0, ammo->value), false);
+    if (obj->As<RE::TESAmmo>()) {
+        return Rating{Tier::common, 0.f, 1.f};
     }
     return Rating{items::beam(options.pickup(*obj)), 0.f, 1.f};
 }

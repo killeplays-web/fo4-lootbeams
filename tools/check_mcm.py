@@ -32,7 +32,7 @@ for ctl in cfg["content"] + [c for page in cfg["pages"] for c in page["content"]
         assert val in (0, 1)
     else:
         raise AssertionError(ctl)
-assert len(seen) == 43
+assert len(seen) == 52
 assert not {"bvaluables:main", "iminvalue:main"} & seen
 for k in ("bMagazines", "bBobbleheads", "bRecipes", "bOtherCollectibles", "bMedicine", "bFood", "bDrugs"):
     assert k.lower() + ":main" in seen and defaults.getint("Main", k) == 1

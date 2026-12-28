@@ -353,6 +353,30 @@ inline void finish(RE::Actor& actor, RE::PlayerCharacter& player,
     REX::INFO("Loot Midget created: {:08X}, difficulty {}, health x{:.2f}, damage x{:.2f}",
               actor.GetFormID(), difficulty, multipliers.health, multipliers.damage);
 }
+inline auto counts = lootbeams::midget::dropCounts;
+inline unsigned ammoCount = 2, armorChance = 0, force = 8, spin = 6;
+inline LootOptions::Forms additionalBases, excludedBases;
+inline bool restricted(const char* text) {
+    if (!text || !*text) return false;
+    const auto label = settings::lower(text);
+    for (auto marker : {"unique","quest","reward","mechanist","nolegendary","legendaryitem",
+                        "legendaryweapon","legendaryarmor","artifact","prototype","debug","testitem"})
+        if (label.find(marker) != std::string::npos) return true;
+    return false;
+}
+template<class T>
+bool ordinary(T& item, const LootOptions::Forms& pool) {
+    auto id = item.GetFormID();
+    if (!pool.contains(id) || options.blocked.contains(id) || excludedBases.contains(id) ||
+        item.IsDeleted() || item.IsCreated() || restricted(item.GetFullName()) ||
+        restricted(item.GetFormEditorID()) || restricted(item.GetModel())) return false;
+    bool reject = false;
+    item.ForEachKeyword([&](RE::BGSKeyword* keyword) {
+        if (keyword && restricted(keyword->formEditorID.c_str())) reject = true;
+        return RE::BSContainer::ForEachResult::kContinue;
+    });
+    return !reject;
+}
 inline void buildCatalog() {
     if (catalogReady) return;
     auto data = RE::TESDataHandler::GetSingleton();
@@ -366,8 +390,23 @@ inline void buildCatalog() {
     rareMelee.clear();
     epicArmor.clear();
     rareArmor.clear();
+    // Require distribution evidence. Include script injections and plugin
+    // overrides, never fall back to enumerating every playable quest item.
+    auto pool = additionalBases;
+    for (auto* list : data->GetFormArray<RE::TESLevItem>()) {
+        if (!list || list->IsDeleted() || restricted(list->GetFormEditorID())) continue;
+        auto add = [&](const RE::LEVELED_OBJECT* entry) {
+            if (entry && entry->form) pool.insert(entry->form->GetFormID());
+        };
+        if (list->leveledLists)
+            for (unsigned j=0; j<static_cast<std::uint8_t>(list->baseListCount); ++j)
+                add(&list->leveledLists[j]);
+        if (list->scriptAddedLists)
+            for (unsigned j=0; j<static_cast<std::uint8_t>(list->scriptListCount); ++j)
+                add(list->scriptAddedLists[j]);
+    }
     for (auto* weapon : data->GetFormArray<RE::TESObjectWEAP>()) {
-        if (!weapon || weapon->IsBoundWeapon() || weapon->IsEmbeddedWeapon() ||
+        if (!weapon || weapon->weaponTemplate || !ordinary(*weapon, pool) || weapon->IsBoundWeapon() || weapon->IsEmbeddedWeapon() ||
             !weaponfilter::eligible(*weapon, nullptr, true)) {
             continue;
         }
@@ -385,7 +424,7 @@ inline void buildCatalog() {
         }
     }
     for (auto* armor : data->GetFormArray<RE::TESObjectARMO>()) {
-        if (!armor || !droppableArmor(*armor)) continue;
+        if (!armor || armor->armorTemplate || !ordinary(*armor, pool) || !droppableArmor(*armor)) continue;
         armorForms.push_back(armor);
         // Same value bands the loot beams use for armor.
         const auto tier = lootbeams::loot::byValue(armor->armorData.value, false).tier;
@@ -409,7 +448,9 @@ inline RE::ExtraDataList* defaultExtra(RE::TESBoundObject& item) {
 // (which vanilla and modded templates rely on) are expanded to their members.
 inline void collectMods(RE::BGSMod::Attachment::Mod* mod, unsigned depth,
                         std::unordered_set<RE::BGSMod::Attachment::Mod*>& out) {
-    if (!mod || depth > 6) return;
+    if (!mod || depth > 6 || ruleLegendaryMods.contains(mod->GetFormID())) return;
+    auto pointKey = RE::BGSKeyword::GetTypedKeywordByIndex(RE::KeywordType::kAttachPoint, mod->attachPoint.keywordIndex);
+    if (pointKey && pointKey->formEditorID == "ap_Legendary") return;
     // Mod::GetData has relocation ID 0 in the pinned CommonLib. Only the
     // inherited attachment list is needed, just as for template combinations.
     RE::BGSMod::Container::Data data{};
@@ -508,6 +549,7 @@ inline void refreshLegendaryMods() {
 inline bool hasLegendarySlot(RE::TESBoundObject& item,
                              const std::vector<RE::BGSMod::Attachment::Mod*>& mods) {
     auto extra = defaultExtra(item);
+    if (::legendary(extra)) { delete extra; return false; }
     auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
     if (!instance) {
         instance = new RE::BGSObjectInstanceExtra();
@@ -615,10 +657,14 @@ RE::TESBoundObject* pickFrom(const std::vector<T*>& pool, const std::unordered_s
     }
     return nullptr;
 }
-// Guns, melee and armor share every slot equally; an empty category is skipped.
+// Armor is opt-in for legendary rewards. Never substitute armor for a failed weapon roll.
 inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::TESFormID>& used) {
     std::array<unsigned, 3> order{0, 1, 2};
-    std::shuffle(order.begin(), order.end(), randomEngine);
+    if (tier == 0) {
+        if (randomIndex(2)) std::swap(order[0],order[1]);
+        if (armorChance && randomIndex(100) < armorChance)
+            if (auto armor = pickFrom(armorForms, used, &legendaryArmorMods)) return armor;
+    } else std::shuffle(order.begin(), order.end(), randomEngine);
     for (auto category : order) {
         RE::TESBoundObject* item = nullptr;
         if (category == 0) {
@@ -628,8 +674,7 @@ inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::
             item = pickFrom(tier == 0 ? meleeWeapons : tier == 1 ? epicMelee : rareMelee, used,
                             tier == 0 ? &legendaryMods : nullptr);
         } else {
-            item = pickFrom(tier == 0 ? armorForms : tier == 1 ? epicArmor : rareArmor, used,
-                            tier == 0 ? &legendaryArmorMods : nullptr);
+            if (tier) item = pickFrom(tier == 1 ? epicArmor : rareArmor, used, nullptr);
         }
         if (item) return item;
     }
@@ -723,8 +768,8 @@ inline bool dropMidgetPack(RE::Actor& actor) {
     }
     const auto originalCount = used.size();
     std::vector<RE::TESAmmo*> gunAmmo;
-    for (unsigned tier = 0; tier < lootbeams::midget::dropCounts.size(); ++tier) {
-        for (unsigned i = 0; i < lootbeams::midget::dropCounts[tier]; ++i) {
+    for (unsigned tier = 0; tier < counts.size(); ++tier) {
+        for (unsigned i = 0; i < counts[tier]; ++i) {
             auto item = pickDrop(tier, used);
             if (!item) {
                 REX::WARN("Loot Midget {:08X}: no item left for tier {}", actor.GetFormID(), tier);
@@ -732,6 +777,11 @@ inline bool dropMidgetPack(RE::Actor& actor) {
             }
             used.insert(item->GetFormID());
             auto extra = rolledExtra(*item, tier);
+            if (::legendary(extra)) {
+                REX::WARN("Loot Midget rejected pre-enchanted base {:08X}", item->GetFormID());
+                delete extra;
+                continue;
+            }
             // Read the ammo from the modded instance: a receiver can change it.
             RE::TESAmmo* ammo = nullptr;
             if (auto weapon = item->As<RE::TESObjectWEAP>(); weapon && weapon->IsRangedWeapon()) {
@@ -746,13 +796,13 @@ inline bool dropMidgetPack(RE::Actor& actor) {
             if (tier == 0) blessings.push_back({world, Clock::now() + 2s});
         }
     }
-    // Two ammo stacks, for two of the dropped guns where possible.
+    // Match ammunition to the dropped guns where possible.
     std::shuffle(gunAmmo.begin(), gunAmmo.end(), randomEngine);
     if (gunAmmo.empty()) {
         auto weapon = rangedWeapons[randomIndex(static_cast<unsigned>(rangedWeapons.size()))];
         if (weapon && weapon->weaponData.ammo) gunAmmo.push_back(weapon->weaponData.ammo);
     }
-    for (unsigned i = 0; i < lootbeams::midget::ammoStackCount && !gunAmmo.empty(); ++i) {
+    for (unsigned i = 0; i < ammoCount && !gunAmmo.empty(); ++i) {
         auto ammo = gunAmmo[i % gunAmmo.size()];
         const auto range = lootbeams::midget::ammoRange(ammo->value);
         const auto quantity = std::uniform_int_distribution<unsigned>(range.low, range.high)(randomEngine);
@@ -987,6 +1037,18 @@ inline void registerSerialization() {
     }
 }
 inline void loadConfig(const settings::Values& values) {
+    counts[0] = static_cast<unsigned>(settings::number(values, "lootmidget:iLegendaryDrops", 2, 0, 5));
+    armorChance = static_cast<unsigned>(settings::number(values, "lootmidget:iLegendaryArmor", 0, 0, 100));
+    counts[1] = static_cast<unsigned>(settings::number(values, "lootmidget:iEpicDrops", 3, 0, 5));
+    counts[2] = static_cast<unsigned>(settings::number(values, "lootmidget:iRareDrops", 3, 0, 5));
+    ammoCount = static_cast<unsigned>(settings::number(values, "lootmidget:iAmmoDrops", 2, 0, 5));
+    force = static_cast<unsigned>(settings::number(values, "lootmidget:iDropForce", 8, 0, 20));
+    spin = static_cast<unsigned>(settings::number(values, "lootmidget:iDropSpin", 6, 0, 12));
+    burst::sizePct = static_cast<unsigned>(settings::number(values, "lootmidget:iBurstSize", 225, 50, 400));
+    burst::durationMs = static_cast<unsigned>(settings::number(values, "lootmidget:iBurstTime", 2100, 500, 4000));
+    LootOptions::readForms(values, "lootmidget:sadditionalbases", additionalBases);
+    LootOptions::readForms(values, "lootmidget:sexcludedbases", excludedBases);
+    catalogReady = false;
     burst::enabled = settings::number(values, "lootmidget:bMidgetBurst", 1, 0, 1) != 0;
     REX::INFO("Loot Midget spawn burst: {}", burst::enabled ? "enabled" : "disabled");
     enabled = settings::number(values, "lootmidget:bLootMidgets", 0, 0, 1) != 0;
@@ -1159,7 +1221,7 @@ inline void tickLaunches() {
             continue;
         }
         --budget;
-        auto result = deathdrop::nativeLaunch(*ref, it->x, it->y, 8);
+        auto result = deathdrop::nativeLaunch(*ref, it->x, it->y, force, spin);
         if (result == deathdrop::LaunchResult::retry) {
             it->due = now + 50ms;
             ++it;

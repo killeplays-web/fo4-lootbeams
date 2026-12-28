@@ -10,6 +10,9 @@ inline std::atomic_uint requests{};
 inline std::atomic_bool enabled{};
 inline RE::ObjectRefHandle hud;
 inline unsigned hudRevision{};
+inline std::atomic_bool urgent{};
+inline unsigned displayRevision{};
+inline std::array<unsigned,count> owners{};
 inline Time::time_point next{};
 inline std::array<Time::time_point,count> nextWarm{};
 inline std::atomic_bool debug{};
@@ -70,6 +73,8 @@ inline void addLegendary(Index& index, std::string_view label,
 inline void reset() {
     std::lock_guard guard(mutex);
     cache = {};
+    owners = {};
+    ++displayRevision;
     requests = 1u << pip;  // Build the player's index before the Pip-Boy asks.
     hud = {};
     ++hudRevision;
@@ -82,6 +87,8 @@ inline void target(RE::ObjectRefHandle owner) {
     hud = owner;
     ++hudRevision;
     cache[quick].clear();
+    ++displayRevision;
+    urgent = true;
     if (owner.get_handle()) request(quick);  // QuickLoot state arrives before its rows render.
 }
 class Lookup final : public Scaleform::GFx::FunctionHandler {
@@ -157,6 +164,14 @@ public:
         *p.retVal = result;
     }
 };
+class Revision final : public Scaleform::GFx::FunctionHandler {
+public:
+    void Call(const Params& p) override {
+        if (!p.retVal) return;
+        std::lock_guard guard(mutex);
+        *p.retVal = int(displayRevision & 0x7fffffffu);
+    }
+};
 class QueueMidgetTest final : public Scaleform::GFx::FunctionHandler {
 public:
     void Call(const Params& p) override {
@@ -171,6 +186,10 @@ public:
 };
 inline bool F4SEAPI install(Scaleform::GFx::Movie* movie, Scaleform::GFx::Value* plugin) {
     if (!movie || !plugin) return false;
+    static Revision revision;
+    Scaleform::GFx::Value revisionFn;
+    movie->CreateFunction(&revisionFn, &revision);
+    plugin->SetMember("WeaponColorRevision",revisionFn);
     static Lookup lookup;
     static LookupStars lookupStars;
     static QueueMidgetTest queueTest;
@@ -184,12 +203,14 @@ inline bool F4SEAPI install(Scaleform::GFx::Movie* movie, Scaleform::GFx::Value*
     return colorReady && starsReady && testReady;
 }
 inline int color(const std::optional<Rating>& rating) {
+    if (rating && rating->tier == Tier::common) return 0xffffff;
     return resolveColor(rating, [](unsigned tier) {
         return visual::rarityColor(tier);
     });
 }
 inline int color(RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
     // Keep beam and menu classification/palette behavior identical.
+    if (object && object->As<RE::TESAmmo>() && !options.blocked.contains(object->GetFormID())) return 0xffffff;
     return color(classify(object, extra));
 }
 inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
@@ -218,7 +239,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
 
         std::string name(label);
         const auto rating = classify(row.item.object, extra);
-        const int tint = color(rating);
+        const int tint = row.item.object->As<RE::TESAmmo>() && !options.blocked.contains(row.item.object->GetFormID()) ? 0xffffff : color(rating);
         const auto added = index.add(name, tint);
         addLegendary(index, name, row.item.object, extra);
 
@@ -258,14 +279,27 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         request(pip);
         nextWarm[pip] = now + 1500ms;
     }
-    if (auto menu = ui.GetMenu<RE::ContainerMenu>(); menu && menu->OnStack() && now >= nextWarm[container]) {
-        request(container);
-        nextWarm[container] = now + 750ms;
-    }
-    if (auto menu = ui.GetMenu<RE::BarterMenu>(); menu && menu->OnStack() && now >= nextWarm[barter]) {
-        request(barter);
-        nextWarm[barter] = now + 750ms;
-    }
+    // The two lists may show identically named stacks with different rolls.
+    // Player rows use page 0. Pages 1 and 2 belong exclusively to the other owner.
+    auto warm = [&](Page page, unsigned owner) {
+        if (owners[page] != owner) {
+            owners[page] = owner;
+            std::lock_guard guard(mutex);
+            cache[page].clear();
+            ++displayRevision;
+            nextWarm[page] = {};
+            urgent = true;
+        }
+        if (owner && now >= nextWarm[page]) {
+            request(page);
+            request(pip);
+            nextWarm[page] = now + 400ms;
+        }
+    };
+    auto chest = ui.GetMenu<RE::ContainerMenu>();
+    warm(container, chest && chest->OnStack() ? chest->containerRef.get_handle() : 0u);
+    auto shop = ui.GetMenu<RE::BarterMenu>();
+    warm(barter, shop && shop->OnStack() ? (shop->vendorChestRef ? shop->vendorChestRef : shop->containerRef).get_handle() : 0u);
     if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
         if (now >= nextWarm[examine]) {
             request(examine);
@@ -281,7 +315,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         nextWarm[quick] = now + 750ms;
     }
 
-    if (now < next || !requests.load(std::memory_order_relaxed)) return;
+    if ((!urgent.exchange(false) && now < next) || !requests.load(std::memory_order_relaxed)) return;
     const unsigned pages = requests.exchange(0, std::memory_order_relaxed);
     next = now + 250ms;
     for (unsigned i=0; i<count; ++i) {
@@ -327,23 +361,24 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         } else if (i == pip) {
             collect(player,result,static_cast<Page>(i));
         } else {
-            auto both = [&](RE::ObjectRefHandle handle) {
-                collect(player,result,static_cast<Page>(i));
+            auto otherOwner = [&](RE::ObjectRefHandle handle) {
                 if (auto other = handle.get(); other && !other->IsDeleted() && other.get() != &player)
                     collect(*other,result,static_cast<Page>(i));
             };
             if (i == container) {
                 if (auto menu = ui.GetMenu<RE::ContainerMenu>(); menu && menu->OnStack())
-                    both(menu->containerRef);
+                    otherOwner(menu->containerRef);
             } else if (auto menu = ui.GetMenu<RE::BarterMenu>(); menu && menu->OnStack()) {
-                both(menu->vendorChestRef ? menu->vendorChestRef : menu->containerRef);
+                otherOwner(menu->vendorChestRef ? menu->vendorChestRef : menu->containerRef);
             }
         }
         std::lock_guard guard(mutex);
         if (i == quick && revision != hudRevision) continue;
         if (debug.load(std::memory_order_relaxed))
             REX::INFO("Weapon name colors: page {} indexed {} labels",i,result.entries.size());
+        if (cache[i].entries != result.entries) ++displayRevision;
         cache[i] = std::move(result);
     }
 }
 } // namespace weaponui
+

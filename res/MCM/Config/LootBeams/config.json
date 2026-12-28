@@ -390,6 +390,119 @@
       ]
     },
     {
+      "pageDisplayName": "Midget rewards & FX",
+      "content": [
+        {
+          "id": "iLegendaryDrops:LootMidget",
+          "text": "Legendary rewards",
+          "help": "Roll an ordinary weapon with a random compatible effect for each slot.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iLegendaryArmor:LootMidget",
+          "text": "Legendary armor chance (%)",
+          "help": "Allow ordinary armor with a random armor effect instead of a weapon. Zero reserves every legendary slot for weapons.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iEpicDrops:LootMidget",
+          "text": "Epic pool rolls",
+          "help": "Skip the roll if the ordinary epic pool is empty.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iRareDrops:LootMidget",
+          "text": "Rare pool rolls",
+          "help": "Roll from ordinary rare weapons and armor.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iAmmoDrops:LootMidget",
+          "text": "Ammo stacks",
+          "help": "Prefer ammunition for the rolled weapons.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iDropForce:LootMidget",
+          "text": "Toss strength",
+          "help": "Zero disables the toss and spin.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 20,
+            "step": 1
+          }
+        },
+        {
+          "id": "iDropSpin:LootMidget",
+          "text": "Spin limit (rad/s)",
+          "help": "Maximum added rotation on eligible physics bodies. Zero disables spin.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 12,
+            "step": 1
+          }
+        },
+        {
+          "id": "iBurstSize:LootMidget",
+          "text": "Spawn particle size (%)",
+          "help": "Scale the individual motes and flash.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 50,
+            "max": 400,
+            "step": 25
+          }
+        },
+        {
+          "id": "iBurstTime:LootMidget",
+          "text": "Spawn burst duration (ms)",
+          "help": "Duration of the particle burst around each new midget.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 500,
+            "max": 4000,
+            "step": 100
+          }
+        }
+      ]
+    },
+    {
       "pageDisplayName": "Loot filters",
       "content": [
         {

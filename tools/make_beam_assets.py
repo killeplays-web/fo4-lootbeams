@@ -11,7 +11,7 @@ TEX_OUT = os.path.join(ROOT, "res", "textures", "Effects", "LootBeams")
 NIF_OUT = os.path.join(ROOT, "res", "meshes", "Effects", "LootBeams")
 MAT_OUT = os.path.join(ROOT, "res", "materials", "Effects", "LootBeams")
 STYLES = [
-    ((0.92, 0.94, 1), 140, 2.5, 8),
+    ((1, 1, 1), 140, 2.5, 8),
     ((0.20, 1, 0.20), 150, 2.6, 9),
     ((0.18, 0.45, 1), 160, 2.7, 10),
     ((0.67, 0.24, 1), 170, 2.8, 11),
@@ -23,9 +23,9 @@ GLOW_ALPHA = (0.055, 0.06, 0.065, 0.07, 0.08, 0.08)
 GLOW_WIDTH = 2.4
 STYLES = [(c, h * 0.75, w * 0.90, halo) for c, h, w, halo in STYLES]
 PALETTES = [
-    ["F2F2F2", "56B4E9", "E69F00", "0072B2", "F0E442"],
-    ["F2F2F2", "56B4E9", "E69F00", "CC79A7", "F0E442"],
-    ["F2F2F2", "009E73", "E69F00", "D55E00", "CC79A7"],
+    ["FFFFFF", "56B4E9", "E69F00", "0072B2", "F0E442"],
+    ["FFFFFF", "56B4E9", "E69F00", "CC79A7", "F0E442"],
+    ["FFFFFF", "009E73", "E69F00", "D55E00", "CC79A7"],
 ]
 for palette in PALETTES:
     for tier, hexcolor in enumerate(palette):
@@ -695,3 +695,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

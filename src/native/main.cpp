@@ -27,6 +27,8 @@
 #include <RE/A/AlchemyItem.h>
 #include <RE/B/BGSNote.h>
 #include <RE/T/TESObjectBOOK.h>
+#include <RE/T/TESLevItem.h>
+#include <RE/L/LEVELED_OBJECT.h>
 #include "lootbeams/loot_midget.hpp"
 namespace { bool legendary(const RE::ExtraDataList*); }
 #include "death_drop.hpp"
@@ -397,3 +399,4 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se) {
     REX::INFO("LootBeams 1.0.1 native runtime initialized");
     return true;
 }
+

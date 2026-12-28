@@ -22,7 +22,7 @@ struct Style {
     float height, width, halo, lightRadius, lightStrength;
 };
 // Original tuning, in FO4 game units; not measured BL2 assets.
-inline constexpr std::array<Style, 11> styles{{{{.92f, .94f, 1.f}, 140, 2.5f, 8, 65, .25f},
+inline constexpr std::array<Style, 11> styles{{{{1.f, 1.f, 1.f}, 140, 2.5f, 8, 65, .25f},
                                               {{.20f, 1.f, .20f}, 150, 2.6f, 9, 80, .35f},
                                               {{.18f, .45f, 1.f}, 160, 2.7f, 10, 95, .45f},
                                               {{.67f, .24f, 1.f}, 170, 2.8f, 11, 110, .55f},
@@ -189,3 +189,4 @@ template <class T> class Ranking {
     }
 };
 } // namespace lootbeams
+

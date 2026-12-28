@@ -1,7 +1,10 @@
 // Only cloned legendary mote and halo cards are drawn. No game references,
 // shared shader edits, lights, collision bodies or persistent effects.
 namespace burst {
+inline unsigned sizePct = 225, durationMs = 2100;
 struct Effect {
+    RE::ObjectRefHandle actor;
+    float lift = 0;
     std::array<visual::Beam, 8> cards{};
     RE::NiPoint3 origin{};
     float age = 0;
@@ -35,9 +38,11 @@ inline void start(RE::Actor& actor, RE::PlayerCharacter& player) {
         return;
     }
     auto& effect = *free;
+    effect.actor = actor.GetHandle();
     effect.origin = actor.GetPosition();
     // The old short flash was centered near the feet, often inside the box.
-    effect.origin.z += std::clamp(float(actor.refScale) * .86f, 38.f, 90.f);
+    effect.lift = std::clamp(float(actor.refScale) * .86f, 20.f, 90.f);
+    effect.origin.z += effect.lift;
     effect.age = 0;
     effect.actorID = actor.GetFormID();
     effect.reported = false;
@@ -66,11 +71,17 @@ inline void tick(RE::PlayerCharacter& player, float dt) {
         auto parent = effect.cards.front().parent.get();
         auto camera = RE::Main::WorldRootCamera();
         if (!enabled || !parent || !player.GetParentCell() ||
-            player.GetParentCell()->GetFormID() != effect.cell || effect.age >= encounter::burstDuration) {
+            player.GetParentCell()->GetFormID() != effect.cell || effect.age * 1000.f >= float(durationMs)) {
             stop(effect);
             continue;
         }
-        const float t = effect.age;
+        const float t = effect.age * (1000.f * encounter::burstDuration / float(durationMs));
+        const float size = float(sizePct)*.01f;
+        auto actor = effect.actor.get();
+        if (!actor || actor->IsDeleted() || actor->GetFormID() != effect.actorID ||
+            actor->GetParentCell() != player.GetParentCell()) { stop(effect); continue; }
+        effect.origin = actor->GetPosition();
+        effect.origin.z += effect.lift;
         effect.age += dt;
         if (!camera) continue;
         const auto eye = camera->world.translate;
@@ -103,13 +114,17 @@ inline void tick(RE::PlayerCharacter& player, float dt) {
                     const float radius = group ? 11.f + 49.f*t : 0.f;
                     const float lift = group ? 25.f*t-10.f : 0.f;
                     tr.translate = {radius*std::cos(phase)+v.x*14.f,radius*std::sin(phase)+v.y*14.f,lift+v.z*14.f};
-                    tr.scale = (group ? 1.45f : 3.2f)*(1.f-t/life);
-                    tr.rotate.entry[1] = {u.x,u.y,u.z,0};
-                    tr.rotate.entry[2] = {-v.x,-v.y,-v.z,0};
+                    tr.scale = size*(group ? 1.45f : 3.2f)*(1.f-t/life);
+                    tr.rotate.entry[1] = {-u.x,-u.y,-u.z,0};
+                    tr.rotate.entry[2] = {v.x,v.y,v.z,0};
                 } else {
                     const auto mote = encounter::spark(group*3 + k-3,t);
-                    tr.translate = {mote.offset.x,mote.offset.y,mote.offset.z};
-                    tr.scale = mote.scale;
+                    // Project the expanding ring in camera space so the body
+                    // and the container cannot hide the entire opening flash.
+                    float side = mote.offset.x, high = mote.offset.y + mote.offset.z;
+                    tr.translate = {r.x*side+u.x*high+v.x*22.f,r.y*side+u.y*high+v.y*22.f,
+                                    r.z*side+u.z*high+v.z*22.f};
+                    tr.scale = size*mote.scale;
                     tr.rotate.entry[1] = {v.x,v.y,v.z,0};
                     tr.rotate.entry[2] = {u.x,u.y,u.z,0};
                     if (!child->GetAppCulled()) ++motes;
@@ -118,6 +133,12 @@ inline void tick(RE::PlayerCharacter& player, float dt) {
             RE::NiUpdateData update{};
             update.camera = camera;
             card.node->Update(update);
+            if (!group && !effect.reported && card.node->children.size() > 3 && card.node->children[3]) {
+                auto p = card.node->children[3]->world.translate;
+                auto a = actor->GetPosition();
+                REX::INFO("Loot Midget burst {:08X}: spark relative to actor ({:.1f},{:.1f},{:.1f}), {}ms, {}%",
+                          effect.actorID,p.x-a.x,p.y-a.y,p.z-a.z,durationMs,sizePct);
+            }
             ++group;
         }
         if (!effect.cell) continue;

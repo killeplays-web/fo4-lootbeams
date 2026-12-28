@@ -13,6 +13,7 @@ struct NativeLaunchAPI {
     REL::Relocation<WorldLockFn> lock{REL::ID(2277691)};
     REL::Relocation<WorldLockFn> unlock{REL::ID(2277692)};
     REL::Relocation<ImpulseFn> impulse{REL::ID(2721630)};
+    ImpulseFn angular = nullptr;
     bool valid = false;
     NativeLaunchAPI() {
         // Verify code signatures in addition to the runtime version guard.
@@ -25,6 +26,12 @@ struct NativeLaunchAPI {
                 std::memcmp(reinterpret_cast<const void*>(lock.address()), l, sizeof(l)) == 0 &&
                 std::memcmp(reinterpret_cast<const void*>(unlock.address()), l, sizeof(l)) == 0 &&
                 std::memcmp(reinterpret_cast<const void*>(impulse.address()), i, sizeof(i)) == 0;
+        constexpr unsigned char wrapper[]{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,
+                                          0x8b,0xda,0x48,0x8b,0xf9,0xe8,0x1c,0xce,0x9e,0xff};
+        constexpr unsigned char store[]{0x0f,0x58,0x63,0x50,0x0f,0x11,0x63,0x50};
+        if (valid && !std::memcmp(reinterpret_cast<const void*>(base+0x1872970),wrapper,sizeof(wrapper)) &&
+            !std::memcmp(reinterpret_cast<const void*>(base+0x125f8c1),store,sizeof(store)))
+            angular = reinterpret_cast<ImpulseFn>(base+0x1872970);
         if (valid) {
             REX::INFO("Native Havok impulse API verified for 1.11.240");
         } else {
@@ -52,7 +59,7 @@ inline float readInverseMass(const RE::hknpMotion* motion) {
     std::memcpy(&high, reinterpret_cast<const std::byte*>(motion) + 0x26, sizeof(high));
     return std::bit_cast<float>(std::uint32_t(high) << 16);
 }
-inline LaunchResult nativeLaunch(RE::TESObjectREFR& ref, float x, float y, unsigned strength) {
+inline LaunchResult nativeLaunch(RE::TESObjectREFR& ref, float x, float y, unsigned strength, unsigned spin = 0) {
     static NativeLaunchAPI api;
     if (!api.valid) {
         launchReason = "ABI mismatch";
@@ -148,6 +155,27 @@ inline LaunchResult nativeLaunch(RE::TESObjectREFR& ref, float x, float y, unsig
         return LaunchResult::unconfirmed;
     }
     auto after = readMotionVelocity(afterMotion);
+    if (spin && api.angular && launch::finite(after) && after.z > before.z + .01f) {
+        // Bound angular velocity change by the largest inverse principal inertia.
+        const auto bytes = reinterpret_cast<const std::byte*>(afterMotion);
+        std::uint16_t inertia[3]{};
+        std::memcpy(inertia, bytes + 0x20, sizeof(inertia));
+        launch::Vector w{};
+        std::memcpy(&w, bytes + 0x50, sizeof(w));
+        float peak = 0.f;
+        for (auto lane : inertia) {
+            float value = std::bit_cast<float>(std::uint32_t(lane) << 16);
+            if (!std::isfinite(value) || value <= 0.f || value > 1.e7f) { peak=0.f; break; }
+            peak = std::max(peak,value);
+        }
+        if (peak >= .001f && launch::finite(w) && w.x*w.x+w.y*w.y+w.z*w.z < 16.f) {
+            const float magnitude = std::min(1.f, float(std::min(spin,12u))/peak);
+            const float k = magnitude/std::sqrt(x*x+y*y+.13f*.13f);
+            RE::hkVector4 torque{-y*k, x*k, .13f*k, 0.f};
+            api.angular(world,id.m_value,torque);
+            REX::INFO("Midget spin {:08X}: applied angular impulse {:.5f}",ref.GetFormID(),magnitude);
+        }
+    }
     REX::INFO(
         "Native impulse {:08X}: body {}, invMass {:.4f}, velocity z {:.3f} -> {:.3f} m/s (planned +{:.3f})",
         ref.GetFormID(), id.m_value, invMass, before.z, after.z, plan->delta.z);
