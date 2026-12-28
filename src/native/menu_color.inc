@@ -50,12 +50,13 @@ inline void addLegendary(Index& index, std::string_view label,
             if (entry.disabled) continue;
             auto mod = RE::TESForm::GetFormByID<RE::BGSMod::Attachment::Mod>(entry.objectID);
             if (!mod) continue;
-            const int slot = api->starSlot(mod);
-            if (slot > 0 && slot <= 5) {
-                if (const auto name = mod->GetFullName(); name && *name) {
-                    index.addEffectStars(name, slot);
-                    foundEffect = true;
-                }
+            const int slot = std::clamp(api->starSlot(mod), 0, 5);
+            if (const auto name = mod->GetFullName(); name && *name) {
+                // Record zero-star mods too. The inspect cache uses membership
+                // to distinguish "this item's effect has no stars" from "not
+                // this item's effect; try the workbench cache".
+                index.addEffectStars(name, slot);
+                foundEffect |= slot > 0;
             }
         }
     }
