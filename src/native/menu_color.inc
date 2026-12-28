@@ -14,6 +14,8 @@ inline Time::time_point next{};
 inline std::array<Time::time_point,count> nextWarm{};
 inline std::atomic_bool debug{};
 inline std::array<std::atomic_uint,count> lookupLogs{};
+inline std::atomic_uint stackDiagnosticLogs{};
+inline std::atomic_uint collisionDiagnosticLogs{};
 inline void request(Page page) {
     requests.fetch_or(1u << static_cast<unsigned>(page), std::memory_order_relaxed);
 }
@@ -81,15 +83,16 @@ inline bool F4SEAPI install(Scaleform::GFx::Movie* movie, Scaleform::GFx::Value*
     const bool testReady = plugin->SetMember("QueueMidgetTest", testFn);
     return colorReady && testReady;
 }
-inline int color(RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
-    // Use the exact classifier and palette used by world-beam selection. Do
-    // not narrow menu colors to weapons: supported armor, ammo, aid and
-    // collectible tiers must receive their corresponding beam colors too.
-    return resolveColor(classify(object, extra), [](unsigned tier) {
+inline int color(const std::optional<Rating>& rating) {
+    return resolveColor(rating, [](unsigned tier) {
         return visual::rarityColor(tier);
     });
 }
-inline void collect(RE::TESObjectREFR& owner, Index& index) {
+inline int color(RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
+    // Keep beam and menu classification/palette behavior identical.
+    return color(classify(object, extra));
+}
+inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
     auto list = owner.inventoryList;
     if (!list) return;
     struct Row {
@@ -111,9 +114,32 @@ inline void collect(RE::TESObjectREFR& owner, Index& index) {
     for (auto& row : rows) {
         auto extra = row.extra.get();
         const auto label = row.item.GetDisplayFullName(extra);
-        if (label && *label) {
-            std::string name(label);
-            index.add(name, color(row.item.object, extra));
+        if (!label || !*label) continue;
+
+        std::string name(label);
+        const auto rating = classify(row.item.object, extra);
+        const int tint = color(rating);
+        const auto added = index.add(name, tint);
+
+        if (debug.load(std::memory_order_relaxed)) {
+            const auto weapon = row.item.object->As<RE::TESObjectWEAP>();
+            const auto instance = weapon && extra ? extra->GetByType<RE::ExtraInstanceData>() : nullptr;
+            const bool validInstance = instance && instance->base == weapon && instance->data;
+            const int tier = rating ? static_cast<int>(rating->tier) : -1;
+            const auto seen = stackDiagnosticLogs.fetch_add(1, std::memory_order_relaxed);
+            if (seen < 120) {
+                REX::INFO("Menu stack page {} form {:08X} [{}]: extra={} weapon={} instance={} validInstance={} tier={} rgb={}",
+                          static_cast<unsigned>(page), row.item.object->GetFormID(), name,
+                          extra != nullptr, weapon != nullptr, instance != nullptr, validInstance, tier, tint);
+            }
+            if (added.state == AddState::conflict) {
+                const auto collisions = collisionDiagnosticLogs.fetch_add(1, std::memory_order_relaxed);
+                if (collisions < 40) {
+                    REX::WARN("Menu color name collision page {} [{}] form {:08X}: previous RGB {} incoming RGB {}; lookup vetoed",
+                              static_cast<unsigned>(page), name, row.item.object->GetFormID(),
+                              added.previous, tint);
+                }
+            }
         }
     }
 }
@@ -158,7 +184,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
                 handle = hud;
                 revision = hudRevision;
             }
-            if (auto ref = handle.get(); ref && !ref->IsDeleted()) collect(*ref,result);
+            if (auto ref = handle.get(); ref && !ref->IsDeleted()) collect(*ref,result,Page::quick);
         } else if (i == examine) {
             if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
                 auto obj = menu->GetCurrentObj();
@@ -170,12 +196,12 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
                 }
             }
         } else if (i == pip) {
-            collect(player,result);
+            collect(player,result,static_cast<Page>(i));
         } else {
             auto both = [&](RE::ObjectRefHandle handle) {
-                collect(player,result);
+                collect(player,result,static_cast<Page>(i));
                 if (auto other = handle.get(); other && !other->IsDeleted() && other.get() != &player)
-                    collect(*other,result);
+                    collect(*other,result,static_cast<Page>(i));
             };
             if (i == container) {
                 if (auto menu = ui.GetMenu<RE::ContainerMenu>(); menu && menu->OnStack())

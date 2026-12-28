@@ -59,13 +59,24 @@ inline std::string key(std::string_view name) {
     }
     return result;
 }
+enum class AddState { inserted, same, conflict };
+struct AddResult {
+    AddState state;
+    int previous;
+};
 struct Index {
     std::unordered_map<std::string, int> entries;
-    void add(std::string_view label, int color) {
+    AddResult add(std::string_view label, int color) {
         auto id = key(label);
-        if (id.empty()) return;
+        if (id.empty()) return {AddState::same, unchanged};
         auto [it, inserted] = entries.try_emplace(std::move(id), color);
-        if (!inserted && it->second != color) it->second = unchanged;
+        if (inserted) return {AddState::inserted, color};
+        const int previous = it->second;
+        if (previous == color) return {AddState::same, previous};
+        // A name collision cannot safely identify which differently-rated
+        // stack the Scaleform row represents. Preserve the veto and report it.
+        it->second = unchanged;
+        return {AddState::conflict, previous};
     }
     int lookup(std::string_view label) const {
         auto it = entries.find(key(label));
