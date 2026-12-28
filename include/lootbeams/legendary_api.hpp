@@ -4,6 +4,15 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
