@@ -13,8 +13,20 @@ int main() {
         const std::optional<Rating> rating{
             Rating{static_cast<Tier>(tier), 0.5f, 1.0f}
         };
-        check(resolveColor(rating, palette) == rgb(styles[tier].color));
+        const int expected = tier == static_cast<unsigned>(Tier::common)
+                                 ? unchanged
+                                 : rgb(styles[tier].color);
+        check(resolveColor(rating, palette) == expected);
     }
+    // The alternate accessible palette's near-white common color is also
+    // left to native menu selection styling.
+    const auto nearWhite = [](unsigned) { return Color{.949020f, .949020f, .949020f}; };
+    const std::optional<Rating> common{
+        Rating{Tier::common, 0.5f, 1.0f}
+    };
+    check(resolveColor(common, nearWhite) == unchanged);
+    const auto paleBlue = [](unsigned) { return Color{.80f, .82f, .90f}; };
+    check(resolveColor(common, paleBlue) == rgb(paleBlue(0)));
     check(resolveColor(std::optional<Rating>{}, palette) == unchanged);
     Index index;
     const std::string star = "\xE2\x98\x85";

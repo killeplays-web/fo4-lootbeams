@@ -16,7 +16,16 @@ constexpr int rgb(Color color) {
 template <class Palette>
 inline int resolveColor(const std::optional<Rating>& rating, Palette&& palette) {
     if (!rating) return unchanged;
-    return rgb(palette(static_cast<unsigned>(rating->tier)));
+    const int tint = rgb(palette(static_cast<unsigned>(rating->tier)));
+    // Near-white common-tier colors are visually indistinguishable from the
+    // Pip-Boy's selected-row text on some interface themes. Do not force that
+    // tint into the row: let the game's normal selected-state styling retain
+    // its contrast. This affects menu text only; world beams keep their color.
+    const auto r = (tint >> 16) & 0xff;
+    const auto g = (tint >> 8) & 0xff;
+    const auto b = tint & 0xff;
+    if (r >= 230 && g >= 230 && b >= 230) return unchanged;
+    return tint;
 }
 // Match the underlying game display name whether B21 places its star run
 // before or after the label. Normalize ASCII case and repeated whitespace,
