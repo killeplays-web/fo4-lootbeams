@@ -11,7 +11,14 @@ struct Plan {
 };
 inline std::vector<Plan> requested;
 inline encounter::TestRollQueue testRolls;
+inline void failPlan(RE::TESFormID id, const char* reason) {
+    std::lock_guard lock(openedMutex);
+    ledger.finish(id,false);
+    REX::INFO("Loot Midget {:08X}: {}; retry {}", id,reason,
+              ledger.waiting ? "queued for next eligible container" : "already in flight");
+}
 inline void clearPlans() {
+    if (session) for (const auto& plan : requested) failPlan(plan.id,"plan cancelled");
     requested.clear();
     hudTarget = 0;
     testRolls.clear();
@@ -66,7 +73,11 @@ inline void flushResets() {
         std::lock_guard lock(openedMutex);
         ids.swap(resetIDs);
     }
-    auto reset = [&](const Plan& p){return ids.contains(p.id);};
+    auto reset = [&](const Plan& p) {
+        if (!ids.contains(p.id)) return false;
+        failPlan(p.id,"source reset");
+        return true;
+    };
     std::erase_if(requested,reset);
     if (debug) REX::INFO("Loot Midget: {} reset sources eligible again", ids.size());
 }
@@ -87,7 +98,7 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
     const bool testRoll = testRolls.pending();
     const auto chance = testRolls.chance(chances[source]);
     if (!chance) return;
-    bool won;
+    encounter::Outcome result;
     {
         std::lock_guard guard(openedMutex);
         if (ledger.opened.contains(id)) return;
@@ -97,10 +108,15 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
         }
         // Both triggers consume the very same ID, including misses. A queued
         // test is spent only when this eligible container reaches its roll.
-        won = ledger.consume(id, chance, roll);
+        result = ledger.start(id, chance, roll);
+        if (result == encounter::Outcome::ignored) return;
         if (testRoll) testRolls.consume();
     }
-    if (debug || won || testRoll) {
+    const bool retry = result == encounter::Outcome::retry;
+    const bool won = result != encounter::Outcome::miss;
+    if (retry) {
+        REX::INFO("Loot Midget {:08X}: claimed retry, no additional roll{}",id,testRoll ? " [TEST merged]" : "");
+    } else if (debug || won || testRoll) {
         REX::INFO("Loot Midget {:08X}: {} model {} category {} chance {}% {}{}",
                   id, trigger == encounter::Trigger::quickLoot ? "QuickLoot" : "unlock",
                   model ? model : "", source, chance, won ? "won" : "miss",
@@ -109,7 +125,7 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
     if (!won) return;
     auto plan = makePlan(id);
     if (!plan.base.npc) {
-        REX::WARN("Loot Midget {:08X}: no NPC template available", id);
+        failPlan(id,"no NPC template available");
         return;
     }
     REX::INFO("Loot Midget source {:08X}: faction {}, NPC {:08X}, weapon {:08X}",
@@ -119,7 +135,7 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
 
 // The cell pick returns a scene node, which can be null for terrain. Use
 // HasHit and the engine's normalized hit fraction for the actual result.
-inline std::optional<Spot> probe(RE::PlayerCharacter& player, RE::TESObjectREFR& ref, Spot p, bool final) {
+inline std::optional<Spot> probe(RE::PlayerCharacter& player, RE::TESObjectREFR& ref, Spot p) {
     auto cell = ref.GetParentCell();
     if (!cell || !cell->IsAttached() || !encounter::finite(p)) return {};
     if (cell->IsExterior() && (std::floor(p.x/4096.f) != cell->GetDataX() ||
@@ -159,7 +175,7 @@ inline std::optional<Spot> probe(RE::PlayerCharacter& player, RE::TESObjectREFR&
         }
         return true;
     };
-    return encounter::validate(p, point(ref.GetPosition()), point(player.GetPosition()), final, floor, clearRay, vacant);
+    return encounter::validate(p, point(ref.GetPosition()), point(player.GetPosition()), floor, clearRay, vacant);
 }
 
 inline void discard(RE::Actor& actor, RE::TESFormID id, const char* reason) {
@@ -195,10 +211,10 @@ struct SpawnRequest final : RE::NEW_REFR_DATA {
         setDisabled(actor,true);
     }
 };
-inline void release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const Plan& plan, Spot spot) {
+inline bool release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const Plan& plan, Spot spot) {
     auto data = RE::TESDataHandler::GetSingleton();
     auto cell = box.GetParentCell();
-    if (!data || !cell || !plan.base.npc) return;
+    if (!data || !cell || !plan.base.npc) return false;
     SpawnRequest request{};
     request.location = position(spot);
     const auto eye = player.GetPosition();
@@ -210,27 +226,29 @@ inline void release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const P
     // on return, after HandlePre3D and cell registration.
     request.clearStillLoadingFlag = true;
     auto handle = data->CreateReferenceAtLocation(request);
-    if (!handle) { REX::WARN("Loot Midget {:08X}: creation failed",plan.id); return; }
+    if (!handle) { REX::WARN("Loot Midget {:08X}: creation failed",plan.id); return false; }
     auto ref = handle.get();
     auto actor = ref ? ref->As<RE::Actor>() : nullptr;
     if (!actor || actor->GetFormID() < 0xFF000000) {
         REX::WARN("Loot Midget {:08X}: no owned actor returned", plan.id);
-        return;
+        return false;
     }
     const auto id = actor->GetFormID();
     const auto target = request.target;
     if (request.configuredID != id || actor->IsDisabled() || actor->IsDeleted() ||
         actor->refScale != target || !isolated(*actor)) {
         discard(*actor,id,"pre-3D setup or faction isolation rejected");
-        return;
+        return false;
     }
     {
         std::lock_guard lock(openedMutex);
         unverified[id] = target;
+        ledger.placed(plan.id,id);
     }
     spawns.push_back({handle,id,target,spot,plan.base.label,0.f,1.f,{},plan.weapon});
     REX::INFO("Loot Midget {:08X}: released from {:08X}, size {}%, base {:08X}", id,plan.id,target,
               plan.base.npc->GetFormID());
+    return true;
 }
 inline void reportPending(Spawn& spawn, RE::Actor& actor, const char* reason, bool final) {
     if (!final && spawn.age < spawn.nextReport) return;
@@ -311,6 +329,9 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
         {
             std::lock_guard lock(openedMutex);
             unverified.erase(it->id);
+            ledger.finish(it->id, failure == nullptr);
+            if (failure) REX::INFO("Loot Midget {:08X}: {}; retry {}",it->id,failure,
+                ledger.waiting ? "queued for next eligible container" : "already in flight");
         }
         it = spawns.erase(it);
     }
@@ -326,20 +347,18 @@ inline void frame(RE::PlayerCharacter& player, float dt) {
     auto ref = containerRef(plan.id,player);
     if (!ref || locked(*ref) ||
         encounter::range(point(ref->GetPosition()),point(player.GetPosition())) > encounter::prepareRange) {
+        failPlan(plan.id,"source unavailable, locked or too far away");
         requested.erase(requested.begin());
         return;
     }
     const auto candidate = encounter::candidate(point(ref->GetPosition()),
                                                  point(player.GetPosition()),plan.attempt++);
-    // All spawns use local ground and full-body clearance checks. We do not
-    // require a walkable route from the container to the player: the midget
-    // appears on the player-facing side when possible, or fans around the box.
-    if (auto spot = probe(player,*ref,candidate,false)) {
-        release(player,*ref,plan,*spot);
+    // One validated position per frame, with the same route checks for MCM tests.
+    if (auto spot = probe(player,*ref,candidate)) {
+        if (!release(player,*ref,plan,*spot)) failPlan(plan.id,"creation or setup failed");
         requested.erase(requested.begin());
     } else if (plan.attempt >= encounter::attempts) {
-        REX::INFO("Loot Midget {:08X}: no safe position after {} {} probes; skipping",
-                  plan.id,plan.attempt,"safe-placement");
+        failPlan(plan.id,"no safe reachable position");
         requested.erase(requested.begin());
     }
 }

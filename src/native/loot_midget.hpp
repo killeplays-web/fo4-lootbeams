@@ -867,7 +867,7 @@ inline void registerContainerSinks() {
                   quickLootRegistered, lockRegistered, resetRegistered);
     }
 }
-inline constexpr std::uint32_t openedRecord = 'OPEN';
+inline constexpr std::uint32_t openedRecord = 'OPEN', retryRecord = 'RTRY';
 inline constexpr std::uint32_t wonRecord = 'WON1', missRecord = 'MISS', pendingRecord = 'PEND';
 inline void saveOpened(const F4SE::SerializationInterface* io) {
     std::lock_guard lock(openedMutex);
@@ -878,6 +878,8 @@ inline void saveOpened(const F4SE::SerializationInterface* io) {
         if (!io->OpenRecord(type,1)) continue;
         for (auto [id,won] : ledger.rolls) if (won == (type == wonRecord)) io->WriteRecordData(id);
     }
+    const auto retry = ledger.savedRetry();
+    if (retry && io->OpenRecord(retryRecord,1)) io->WriteRecordData(retry);
     if (io->OpenRecord(pendingRecord,1)) {
         for (auto [id,scale] : unverified) {
             io->WriteRecordData(id);
@@ -892,7 +894,20 @@ inline void loadOpened(const F4SE::SerializationInterface* io) {
     resetsPending = false;
     unverified.clear();
     std::uint32_t type = 0, version = 0, length = 0;
+    std::uint32_t retry = 0;
+    bool missingActor = false;
     while (io->GetNextRecordInfo(type, version, length)) {
+        if (type == retryRecord && version == 1 && length == sizeof(retry)) {
+            std::uint32_t token = 0;
+            if (io->ReadRecordData(token) == sizeof(token)) {
+                if (token == 1) retry = 1;
+                else if (token >= 0xFF000000) {
+                    auto resolved = io->ResolveFormID(token);
+                    retry = resolved && *resolved >= 0xFF000000 ? *resolved : 1;
+                }
+            }
+            continue;
+        }
         if (version != 1 || (type != openedRecord && type != wonRecord &&
             type != missRecord && type != pendingRecord)) continue;
         unsigned stride = type == pendingRecord ? 8 : 4;
@@ -901,7 +916,10 @@ inline void loadOpened(const F4SE::SerializationInterface* io) {
             if (io->ReadRecordData(id) != sizeof(id)) break;
             if (type == pendingRecord && io->ReadRecordData(scale) != sizeof(scale)) break;
             auto resolved = io->ResolveFormID(id);
-            if (!resolved) continue;
+            if (!resolved) {
+                if (type == pendingRecord) missingActor = true;
+                continue;
+            }
             if (type == pendingRecord) {
                 if (*resolved >= 0xFF000000 && unverified.size() < encounter::maxPrepared)
                     unverified[*resolved] = scale;
@@ -909,6 +927,8 @@ inline void loadOpened(const F4SE::SerializationInterface* io) {
             else ledger.rolls[*resolved] = type == wonRecord;
         }
     }
+    if (!retry && missingActor) retry = 1;
+    ledger.restoreRetry(retry,unverified.contains(retry));
 }
 inline void revertOpened(const F4SE::SerializationInterface*) {
     std::lock_guard lock(openedMutex);
@@ -967,9 +987,15 @@ inline void begin(const settings::Values& values) {
         std::lock_guard lock(openedMutex);
         std::erase_if(unverified, [](auto& entry) {
             auto actor = RE::TESForm::GetFormByID<RE::Actor>(entry.first);
-            if (!actor || actor->IsDeleted() || !actor->IsCreated()) return true;
+            if (!actor || actor->IsDeleted() || !actor->IsCreated()) {
+                ledger.finish(entry.first,false);
+                return true;
+            }
             if (!isolated(*actor)) {
-                if (namedMidget(*actor)) discard(*actor, entry.first, "old pending faction state");
+                // Do not generate a second actor if ownership cannot be confirmed.
+                const bool owned = namedMidget(*actor);
+                if (owned) discard(*actor, entry.first, "old pending faction state");
+                ledger.finish(entry.first,!owned);
                 return true;
             }
             std::string label;

@@ -80,13 +80,8 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoi
     // For melee tools, modelBound.center can land in empty space for concave
     // or strongly asymmetric geometry. Project the actual surface centroid
     // back onto its triangles. Preserve the established firearm target.
-    Vec3 anchorTarget{target.x, target.y, target.z};
-    if (melee) {
-        if (auto centroid = anchoring::surfaceCentroid(vertices, indices)) {
-            anchorTarget = *centroid;
-        }
-    }
-    auto point = anchoring::surfacePoint(vertices, indices, anchorTarget);
+    auto point = melee ? anchoring::meleeSurface(vertices,indices)
+                       : anchoring::surfacePoint(vertices,indices,{target.x,target.y,target.z});
     if (!point) {
         return {};
     }
@@ -100,11 +95,15 @@ struct AnchorState {
     std::vector<unsigned> path;
     RE::NiPoint3 local{}, rootLocal{};
     bool valid = false, fallbackValid = false;
+    unsigned meleeAttempt = 0;
+    bool retryMelee = false;
     Clock::time_point nextMismatch{};
     Clock::time_point last{}, retry{};
 };
 inline std::unordered_map<Key, AnchorState> weaponAnchors;
 inline unsigned anchorLogs = 0, boundAuditLogs = 0;
+inline bool meleeProbeAvailable = false;
+inline unsigned meleeProbeLogs = 0;
 inline bool validTransform(const RE::NiTransform& t) {
     if (!finite({t.translate.x, t.translate.y, t.translate.z}) || !std::isfinite(t.scale) ||
         std::abs(t.scale) < .001f || std::abs(t.scale) > 1000.f) {
@@ -175,6 +174,59 @@ inline std::string anchorName(RE::NiAVObject& obj) {
     auto n = obj.name.c_str();
     return n ? std::string(n) : std::string{};
 }
+// Synchronous game-task fallback only. No file IO or parsing in the late render hook.
+// A placed reference reads its model at most once per stable attachment, and the
+// entire task permits only one deferred probe across all nearby melee weapons.
+inline std::optional<RE::NiPoint3> modelSurface(RE::TESObjectWEAP& weapon, RE::NiAVObject& obj) {
+    auto tri = obj.IsTriShape();
+    if (!tri || tri->skinInstance || tri->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED) ||
+        !tri->numVertices || !tri->numTriangles) return {};
+    std::string path;
+    auto current = &weapon;
+    for (unsigned i=0; current && i<8; ++i) {
+        auto model = current->GetModel();
+        if (model && *model) {
+            path = anchoring::meshPath(model);
+            break;
+        }
+        if (current->weaponTemplate == current) break;
+        current = current->weaponTemplate;
+    }
+    auto name = anchorName(obj);
+    if (path.empty() || name.empty()) return {};
+    auto bound = tri->modelBound;
+    const anchoring::MeshIdentity live{name,{bound.center.x,bound.center.y,bound.center.z},
+        bound.fRadius,tri->numVertices,tri->numTriangles};
+    RE::BSResourceNiBinaryStream input(path.c_str());
+    if (!input || !input.stream) return {};
+    const auto size = input.stream->totalSize;
+    if (!size || size > anchoring::maxMeshBytes) return {};
+    std::vector<std::uint8_t> data(size);
+    if (input.DoRead(data.data(),size) != size) return {};
+    auto point = anchoring::nifMeleeAnchor(data,live);
+    if (!point) return {};
+    return RE::NiPoint3{point->x,point->y,point->z};
+}
+inline void refineMelee(AnchorState& a, RE::TESObjectWEAP& weapon, RE::NiAVObject& obj,
+                        Clock::time_point now) {
+    if (!a.retryMelee || now < a.retry || !meleeProbeAvailable) return;
+    meleeProbeAvailable = false;
+    auto point = triangleAnchor(obj,a.local,true);
+    const bool fromCPU = point.has_value();
+    if (!point && a.meleeAttempt == 0) point = modelSurface(weapon,obj);
+    ++a.meleeAttempt;
+    if (point) {
+        a.local = *point;
+        a.nextMismatch = {};
+    }
+    a.retryMelee = !point && a.meleeAttempt < anchoring::meleeRetryMS.size();
+    if (a.retryMelee) a.retry = now + std::chrono::milliseconds(anchoring::meleeRetryMS[a.meleeAttempt]);
+    if (!a.retryMelee && debugLog && meleeProbeLogs++ < 100) {
+        REX::INFO("Melee anchor {:08X}: '{}' {} after {} probes, local ({:.2f},{:.2f},{:.2f})",
+                  a.formID,anchorName(obj),fromCPU ? "live triangles" : point ? "NIF triangles" : "bounds retained",
+                  a.meleeAttempt,a.local.x,a.local.y,a.local.z);
+    }
+}
 inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREFR& item,
                                  RE::NiPointer<RE::NiAVObject>& mesh) {
     auto& a = weaponAnchors[key];
@@ -192,10 +244,13 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
     a.last = now;
     auto base = item.GetObjectReference();
     auto weapon = base ? base->As<RE::TESObjectWEAP>() : nullptr;
-    const bool melee = weapon && weapon->IsMeleeWeapon();
+    const bool melee = weapon && (weapon->IsMeleeWeapon() ||
+        (!weapon->IsThrownWeapon() && weapon->HasKeywordString("WeaponTypeUnarmed")));
     if (a.valid) {
         auto obj = resolveAnchor(root, a.path);
-        if (obj && reinterpret_cast<std::uintptr_t>(obj) == a.shapeID) {
+        if (obj && reinterpret_cast<std::uintptr_t>(obj) == a.shapeID &&
+            (!melee || !obj->GetAppCulled() || !a.retryMelee)) {
+            if (melee && a.retryMelee) refineMelee(a,*weapon,*obj,now);
             if (auto p = meshWorldPoint(*obj, a.local)) {
                 mesh.reset(obj);
                 if (now >= a.nextMismatch) {
@@ -353,6 +408,9 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                 a.fallbackValid = true;
             }
             a.valid = true;
+            a.meleeAttempt = 0;
+            a.retryMelee = melee && !score.explicitAnchor && !triangle;
+            if (a.retryMelee) a.retry = now + std::chrono::milliseconds(anchoring::meleeRetryMS.front());
             if (debugLog && anchorLogs++ < 100) {
                 REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",
                           item.GetFormID(), score.name, score.parent, a.local.x, a.local.y, a.local.z,

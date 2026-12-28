@@ -48,9 +48,51 @@ constexpr bool hudOpened(ID previous, ID current) {
 
 // OPEN remains compatible with the original co-save. A stored roll belongs to
 // an untouched container. Preserve both outcomes, even when leaving the cell.
+enum class Outcome { ignored, miss, won, retry };
 struct Ledger {
     std::unordered_set<ID> opened;
     std::unordered_map<ID, bool> rolls;
+    // One outstanding retry, either waiting or attached to a specific plan/actor.
+    // Only a waiting retry replaces a draw. Concurrent failures coalesce even
+    // while the retry is being placed or its new actor is being verified.
+    bool waiting = false;
+    ID retryOwner = 0;
+    std::unordered_set<ID> planned;
+
+    template<class Roll>
+    Outcome start(ID id, unsigned chance, Roll random) {
+        if (!id || !chance || opened.contains(id) || planned.contains(id)) return Outcome::ignored;
+        if (waiting) {
+            waiting = false;
+            retryOwner = id;
+            rolls.erase(id);
+            opened.insert(id);
+            planned.insert(id);
+            return Outcome::retry;
+        }
+        if (!consume(id, chance, random)) return Outcome::miss;
+        planned.insert(id);
+        return Outcome::won;
+    }
+    void placed(ID source, ID actor) {
+        planned.erase(source);
+        if (retryOwner == source) retryOwner = actor;
+    }
+    void finish(ID owner, bool success) {
+        planned.erase(owner);
+        if (retryOwner == owner) retryOwner = 0;
+        if (!success && !retryOwner) waiting = true;
+    }
+    // No scene pointers or unplaced plans survive a save. A placed retry is
+    // resumed via PEND, never concurrently reissued as a new encounter.
+    ID savedRetry() const {
+        if (retryOwner && !planned.contains(retryOwner)) return retryOwner;
+        return waiting || !planned.empty() ? 1u : 0u;
+    }
+    void restoreRetry(ID token, bool hasPendingActor) {
+        retryOwner = token >= 0xFF000000 && hasPendingActor ? token : 0;
+        waiting = token && !retryOwner;
+    }
     bool reset(ID id) {
         auto consumed = opened.erase(id);
         auto prepared = rolls.erase(id);
@@ -123,20 +165,20 @@ inline Point candidate(Point box, Point player, unsigned n) {
 // Sample full-size actor clearance before enabling a reference. Do not rely
 // on the smaller final scale. Ground queries return world Z or no safe hit.
 template<class Floor, class Clear, class Free>
-std::optional<Point> validate(Point p, Point box, Point player, bool final,
+std::optional<Point> validate(Point p, Point box, Point player,
                               Floor floor, Clear clear, Free vacant) {
     if (!finite(p) || !finite(box) || !finite(player)) return {};
     const float radius = std::hypot(p.x - box.x, p.y - box.y);
     if (radius < 80 || radius > 300) return {};
     // Wall safes and boxes on shelves can have pivots well above the floor.
     // Probe at foot height and still require a continuous walkable route.
-    const float z = final ? player.z : box.z;
-    auto hit = floor(Point{p.x,p.y,z + 40}, Point{p.x,p.y,z - (final ? 36.f : 360.f)});
-    if (!hit || !std::isfinite(*hit) || (final && std::abs(*hit - z) > 28)) return {};
+    const float z = player.z;
+    auto hit = floor(Point{p.x,p.y,z + 40}, Point{p.x,p.y,z - 36.f});
+    if (!hit || !std::isfinite(*hit) || std::abs(*hit - z) > 28) return {};
     p.z = *hit;
     if (std::abs(p.z - box.z) > 320 || !vacant(p)) return {};
     const float d = std::hypot(player.x - p.x, player.y - p.y);
-    if (d < 72 || (final && d > 400)) return {};
+    if (d < 72 || d > 400) return {};
     // Check center, four sides and four corners at full-size NPC scale.
     constexpr std::array<Point,9> footprint{{{0,0,0},{24,0,0},{-24,0,0},{0,24,0},{0,-24,0},
                                               {18,18,0},{18,-18,0},{-18,18,0},{-18,-18,0}}};
@@ -154,24 +196,22 @@ std::optional<Point> validate(Point p, Point box, Point player, bool final,
         if (!clear(Point{p.x-32,p.y,p.z+h}, Point{p.x+32,p.y,p.z+h}) ||
             !clear(Point{p.x,p.y-32,p.z+h}, Point{p.x,p.y+32,p.z+h})) return {};
     }
-    if (final) {
-        // Reject points across a partition, a drop or a break in a walkway.
-        const int steps = static_cast<int>(std::ceil(d / 40.f));
-        float prev = p.z;
-        for (int i = 1; i < steps; ++i) {
-            const float t = static_cast<float>(i) / steps;
-            const float x = p.x + (player.x-p.x)*t, y = p.y + (player.y-p.y)*t;
-            const float z0 = p.z + (player.z-p.z)*t;
-            auto next = floor(Point{x,y,z0+22}, Point{x,y,z0-22});
-            if (!next || !std::isfinite(*next) || std::abs(*next - prev) > 18) return {};
-            prev = *next;
-        }
-        if (std::abs(prev-player.z) > 18) return {};
-        float t = 1.f - 30.f / d;
-        for (float h : {34.f, 96.f}) {
-            if (!clear(Point{p.x,p.y,p.z+h}, Point{p.x+(player.x-p.x)*t,
-                       p.y+(player.y-p.y)*t,p.z+(player.z-p.z)*t+h})) return {};
-        }
+    // Reject points across a partition, a drop or a break in a walkway.
+    const int steps = static_cast<int>(std::ceil(d / 40.f));
+    float prev = p.z;
+    for (int i = 1; i < steps; ++i) {
+        const float t = static_cast<float>(i) / steps;
+        const float x = p.x + (player.x-p.x)*t, y = p.y + (player.y-p.y)*t;
+        const float z0 = p.z + (player.z-p.z)*t;
+        auto next = floor(Point{x,y,z0+22}, Point{x,y,z0-22});
+        if (!next || !std::isfinite(*next) || std::abs(*next - prev) > 18) return {};
+        prev = *next;
+    }
+    if (std::abs(prev-player.z) > 18) return {};
+    float t = 1.f - 30.f / d;
+    for (float h : {34.f, 96.f}) {
+        if (!clear(Point{p.x,p.y,p.z+h}, Point{p.x+(player.x-p.x)*t,
+                   p.y+(player.y-p.y)*t,p.z+(player.z-p.z)*t+h})) return {};
     }
     p.z += 4;
     return p;

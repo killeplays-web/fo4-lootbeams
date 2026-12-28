@@ -67,6 +67,49 @@ int main() {
     legacy.rolls = {{10,true},{11,false}};
     auto unexpected = [](unsigned) { std::abort(); return false; };
     expect(legacy.consume(10,5,unexpected) && !legacy.consume(11,5,unexpected));
+    Ledger carry;
+    unsigned draws = 0;
+    auto draw = [&](unsigned chance) { ++draws; return chance == 100; };
+    expect(carry.start(11,100,draw)==Outcome::won && carry.savedRetry()==1);
+    expect(carry.start(12,100,draw)==Outcome::won && draws==2);
+    carry.finish(11,false); // No route.
+    carry.finish(12,false); // Setup failed too. Only one retry.
+    expect(carry.waiting && carry.savedRetry()==1);
+    expect(carry.start(11,100,unexpected)==Outcome::ignored);
+    expect(carry.start(13,0,unexpected)==Outcome::ignored && carry.waiting);
+    carry.rolls[14]=false;
+    expect(carry.start(14,5,unexpected)==Outcome::retry && !carry.rolls.contains(14));
+    expect(carry.start(14,100,unexpected)==Outcome::ignored && !carry.waiting);
+    carry.finish(14,false);
+    expect(carry.start(15,100,unexpected)==Outcome::retry);
+    expect(carry.savedRetry()==1);
+    constexpr ID actor=0xFF000123;
+    carry.placed(15,actor);
+    expect(carry.savedRetry()==actor);
+    Ledger loaded;
+    loaded.restoreRetry(carry.savedRetry(),true);
+    expect(!loaded.waiting && loaded.retryOwner==actor);
+    loaded.finish(actor,false);
+    expect(loaded.waiting && loaded.savedRetry()==1);
+    loaded.restoreRetry(actor,false);
+    expect(loaded.waiting && loaded.retryOwner==0);
+    loaded.restoreRetry(1,false);
+    expect(loaded.start(16,1,unexpected)==Outcome::retry);
+    loaded.placed(16,actor);
+    loaded.finish(actor,true);
+    expect(!loaded.waiting && loaded.savedRetry()==0);
+    expect(loaded.start(17,5,draw)==Outcome::miss && draws==3);
+    expect(loaded.start(17,100,unexpected)==Outcome::ignored);
+    carry.finish(actor,true);
+    expect(carry.start(18,100,draw)==Outcome::won);
+    carry.placed(18,actor);
+    expect(carry.savedRetry()==0); // A normal PEND actor only resumes, never doubles.
+    carry.finish(actor,false); // No visible body.
+    expect(carry.start(19,1,unexpected)==Outcome::retry);
+    carry.finish(0xFF000234,false); // A separate concurrent failure merges.
+    expect(!carry.waiting && carry.retryOwner==19);
+    carry.finish(19,true);
+    expect(!carry.waiting && carry.savedRetry()==0);
     Point box{0,0,0}, player{300,0,0};
     auto flat = [](Point,Point){return std::optional<float>(0);};
     auto open = [](Point,Point){return true;};
@@ -77,27 +120,30 @@ int main() {
         float r = range(candidate(box,player,i),box);
         expect(r>=95.9f && r<=288.1f);
     }
-    expect(validate(p,box,player,true,flat,open,freeSpot)->z == 4);
-    // All spawn placements retain floor/footprint clearance while avoiding a
-    // strict continuous route-to-player requirement in cluttered interiors.
-    expect(!validate(p,box,{900,0,0},true,flat,open,freeSpot));
-    expect(bool(validate(p,box,{900,0,0},false,flat,open,freeSpot)));
+    expect(validate(p,box,player,flat,open,freeSpot)->z == 4);
+    // Reproduce the former live path's behind-wall, lower-floor and range failures.
+    auto partition = [](Point a, Point b) { return !(a.x < 170 && b.x > 170); };
+    expect(!validate(p,box,player,flat,partition,freeSpot));
+    auto drop = [](Point,Point){return std::optional<float>(-180);};
+    expect(!validate(p,box,player,drop,open,freeSpot));
+    expect(!validate({-96,0,0},box,{550,0,0},flat,open,freeSpot));
+    expect(!validate(p,box,{900,0,0},flat,open,freeSpot));
     auto floorAtZero = [](Point a,Point b) -> std::optional<float> {
         if (a.z < 0 || b.z > 0) return {};
         return 0;
     };
     Point wallSafe{0,0,86};
-    expect(bool(validate(candidate(wallSafe,player,0),wallSafe,player,true,floorAtZero,open,freeSpot)));
-    expect(!validate(p,box,p,true,flat,open,freeSpot));
-    expect(!validate(p,box,player,true,flat,open,[](Point){return false;}));
-    expect(!validate(p,box,player,true,flat,[](Point,Point){return false;},freeSpot));
+    expect(bool(validate(candidate(wallSafe,player,0),wallSafe,player,floorAtZero,open,freeSpot)));
+    expect(!validate(p,box,p,flat,open,freeSpot));
+    expect(!validate(p,box,player,flat,open,[](Point){return false;}));
+    expect(!validate(p,box,player,flat,[](Point,Point){return false;},freeSpot));
     auto gap = [](Point a,Point)->std::optional<float>{if(a.x>120)return {};return 0;};
-    expect(!validate(p,box,player,true,gap,open,freeSpot));
+    expect(!validate(p,box,player,gap,open,freeSpot));
     auto ledge = [](Point a,Point)->std::optional<float>{return a.y>20 ? -20.f : 0.f;};
-    expect(!validate(p,box,player,true,ledge,open,freeSpot));
-    expect(!validate(p,box,{300,0,120},true,flat,open,freeSpot));
+    expect(!validate(p,box,player,ledge,open,freeSpot));
+    expect(!validate(p,box,{300,0,120},flat,open,freeSpot));
     p.x = std::numeric_limits<float>::quiet_NaN();
-    expect(!validate(p,box,player,true,flat,open,freeSpot));
+    expect(!validate(p,box,player,flat,open,freeSpot));
     for (unsigned i=0;i<24;++i) {
         expect(finite(spark(i,.4f).offset) && spark(i,.4f).scale > 0);
         expect(spark(i,.8f).scale == 0);

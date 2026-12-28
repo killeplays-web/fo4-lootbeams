@@ -4,7 +4,8 @@
 #include "lootbeams/lod.hpp"
 #include "lootbeams/selection.hpp"
 #include "lootbeams/anchor.hpp"
-#include "lootbeams/surface.hpp"
+#include "lootbeams/melee_mesh.hpp"
+#include <RE/B/BSResourceNiBinaryStream.h>
 #include "lootbeams/pose.hpp"
 #include <cstring>
 #include <atomic>
@@ -883,6 +884,7 @@ template <class Snapshot> void tick(const std::vector<Snapshot>& snaps, float dt
     phase = std::fmod(phase + dt, 1000.f);
 
     std::array<Sample, maxCandidates> storage{};
+    meleeProbeAvailable = true;
     auto samples = collectSamples(snaps, storage, camera->world.translate, now);
     FrameIndex index(samples);
     updateBeams(samples, index, *camera, now, phase, dt);
