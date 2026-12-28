@@ -28,7 +28,6 @@
 #include <RE/T/TESObjectBOOK.h>
 #include "lootbeams/loot_midget.hpp"
 namespace { bool legendary(const RE::ExtraDataList*); }
-namespace lootmidget { inline void queueTest(); }
 #include "death_drop.hpp"
 #include "visual.hpp"
 #include <atomic>
@@ -38,6 +37,7 @@ namespace lootmidget { inline void queueTest(); }
 #include <unordered_set>
 
 namespace {
+namespace lootmidget { inline void queueTest(); }
 using namespace lootbeams;
 using namespace std::chrono_literals;
 std::atomic_uint64_t generation{0};
