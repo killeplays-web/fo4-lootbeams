@@ -3,7 +3,7 @@
 namespace weaponui {
 using namespace lootbeams::menucolor;
 using Time = std::chrono::steady_clock;
-enum Page : unsigned { pip, container, barter, quick, examine, count };
+enum Page : unsigned { pip, container, barter, quick, examine, workbench, count };
 inline std::array<Index,count> cache;
 inline std::mutex mutex;
 inline std::atomic_uint requests{};
@@ -45,7 +45,7 @@ public:
             !p.args[0].IsString() || !p.args[1].IsString()) return;
         const auto kind = p.args[0].GetString();
         const auto name = p.args[1].GetString();
-        if (!kind || !kind[0] || kind[1] || kind[0] < '0' || kind[0] > '4' || !name || !*name) return;
+        if (!kind || !kind[0] || kind[1] || kind[0] < '0' || kind[0] > '5' || !name || !*name) return;
         const auto page = static_cast<unsigned>(kind[0] - '0');
         request(static_cast<Page>(page));
         int value = unchanged;
@@ -161,9 +161,15 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         request(barter);
         nextWarm[barter] = now + 750ms;
     }
-    if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack() && now >= nextWarm[examine]) {
-        request(examine);
-        nextWarm[examine] = now + 750ms;
+    if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
+        if (now >= nextWarm[examine]) {
+            request(examine);
+            nextWarm[examine] = now + 750ms;
+        }
+        if (now >= nextWarm[workbench]) {
+            request(workbench);
+            nextWarm[workbench] = now + 750ms;
+        }
     }
     if (hud.get_handle() && now >= nextWarm[quick]) {
         request(quick);
@@ -188,11 +194,27 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         } else if (i == examine) {
             if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
                 auto obj = menu->GetCurrentObj();
-                if (obj && obj->As<RE::TESObjectWEAP>()) {
+                if (obj) {
                     if (auto label = menu->GetCurrentName(); label && *label) {
                         std::string name(label);
                         result.add(name, color(obj,menu->GetItemExtraDataList()));
                     }
+                }
+            }
+        } else if (i == workbench) {
+            if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
+                auto collectHandle = [&](RE::ObjectRefHandle handle) {
+                    if (auto ref = handle.get(); ref && !ref->IsDeleted()) {
+                        collect(*ref,result,Page::workbench);
+                    }
+                };
+                // The crafting/workbench ExamineMenu can draw from the player's
+                // inventory, the workbench, and shared workshop containers.
+                collectHandle(menu->inventorySource);
+                if (menu->workbenchContainerRef) collect(*menu->workbenchContainerRef,result,Page::workbench);
+                if (menu->sharedContainerRef) collect(*menu->sharedContainerRef,result,Page::workbench);
+                for (auto& shared : menu->sharedContainers) {
+                    if (shared) collect(*shared,result,Page::workbench);
                 }
             }
         } else if (i == pip) {

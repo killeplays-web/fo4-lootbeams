@@ -21,6 +21,27 @@ inline int resolveColor(const std::optional<Rating>& rating, Palette&& palette) 
 // Match the underlying game display name whether B21 places its star run
 // before or after the label. Normalize ASCII case and repeated whitespace,
 // but preserve item counts, embedded symbols, and all other suffixes.
+inline bool ammoLabel(std::string_view token) {
+    // Pip-Boy SWFs prepend the selected weapon's ammo type to its visible name.
+    // The native inventory stack name does not include that decoration.
+    constexpr std::array<std::string_view, 20> labels{
+        ".38", ".44", ".45", ".45-70", ".308", "10mm", "5mm", "5.56", "7.62", "2mm",
+        "shell", "fusion cell", "flamer fuel", "cryo cell", "gamma round", "railway spike",
+        "missile", "mini nuke", "cannonball", "harpoon"
+    };
+    auto equal = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                std::tolower(static_cast<unsigned char>(b[i]))) return false;
+        }
+        return true;
+    };
+    return std::any_of(labels.begin(), labels.end(), [&](auto label) { return equal(token, label); });
+}
+// Match the underlying game display name whether B21 places its star run
+// before or after the label. Strip only known ammo labels in leading
+// parentheses; keep arbitrary parenthetical custom names unchanged.
 inline std::string key(std::string_view name) {
     constexpr std::string_view star = "\xE2\x98\x85";
     auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
@@ -34,6 +55,15 @@ inline std::string key(std::string_view name) {
         if (name.starts_with(star)) {
             name.remove_prefix(star.size());
             changed = true;
+            continue;
+        }
+        if (name.starts_with("(")) {
+            const auto close = name.find(')');
+            if (close != std::string_view::npos && ammoLabel(name.substr(1, close - 1))) {
+                name.remove_prefix(close + 1);
+                changed = true;
+                continue;
+            }
         }
         while (!name.empty() && space(name.back())) {
             name.remove_suffix(1);

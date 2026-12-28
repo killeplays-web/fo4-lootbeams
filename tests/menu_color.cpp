@@ -21,6 +21,19 @@ int main() {
     check(index.add(star + " Service Rifle", 0xff8000).state == AddState::inserted);
     check(index.lookup("Service Rifle " + star + star) == 0xff8000);
     check(index.lookup("  SERVICE   RIFLE " + star) == 0xff8000);
+    check(key("(.45) A Light Shining In Darkness") == key("A Light Shining In Darkness"));
+    check(key("(.308) Lucky Garand") == key("Lucky Garand"));
+    check(key("(7.62) Explosive Advanced Marksman Rifle") == key("Explosive Advanced Marksman Rifle"));
+    check(key("(Shell) Never Ending Advanced Hunting Shotgun") ==
+          key("Never Ending Advanced Hunting Shotgun"));
+    check(key("(Shell) Explosive Advanced Hunting Shotgun") ==
+          key("Explosive Advanced Hunting Shotgun"));
+    check(key("(custom) Named Weapon") == "(custom) named weapon");
+    Index ammoNames;
+    ammoNames.add("Explosive Advanced Marksman Rifle", 0x00ffff);
+    check(ammoNames.lookup("(7.62) Explosive Advanced Marksman Rifle") == 0x00ffff);
+    ammoNames.add("A Light Shining In Darkness", 0xff8000);
+    check(ammoNames.lookup("(.45) A Light Shining In Darkness") == 0xff8000);
     check(index.lookup("Service Rifle (2)") == unchanged);
     check(index.lookup("Rifle") == unchanged);
     check(index.lookup("Service " + star + " Rifle") == unchanged);
