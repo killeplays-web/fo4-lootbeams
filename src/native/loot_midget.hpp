@@ -369,7 +369,10 @@ bool ordinary(T& item, const LootOptions::Forms& pool) {
     auto id = item.GetFormID();
     if (!pool.contains(id) || options.blocked.contains(id) || excludedBases.contains(id) ||
         item.IsDeleted() || item.IsCreated() || restricted(item.GetFullName()) ||
-        restricted(item.GetFormEditorID()) || restricted(item.GetModel())) return false;
+        restricted(item.GetFormEditorID())) return false;
+    if constexpr (requires { item.GetModel(); }) {
+        if (restricted(item.GetModel())) return false;
+    }
     bool reject = false;
     item.ForEachKeyword([&](RE::BGSKeyword* keyword) {
         if (keyword && restricted(keyword->formEditorID.c_str())) reject = true;
