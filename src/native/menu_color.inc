@@ -34,12 +34,16 @@ inline void addLegendary(Index& index, std::string_view label,
                          RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
     if (!object || !extra) return;
     const auto* api = legendaryapi::get();
-    int stars = api && api->itemStars ? api->itemStars(object, extra) : 0;
+    auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
+    int stars = 0;
+    if (api) {
+        if (instance && api->itemStarsOf) stars = api->itemStarsOf(object, extra, instance);
+        else if (api->itemStars) stars = api->itemStars(object, extra);
+    }
     if (stars <= 0) {
         if (const auto vanilla = const_cast<RE::ExtraDataList*>(extra)->GetLegendaryMod()) stars = 1;
     }
     index.addItemStars(label, std::clamp(stars, 0, 5));
-    auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
     bool foundEffect = false;
     if (instance && instance->values && api && api->starSlot) {
         for (const auto& entry : instance->GetIndexData()) {
