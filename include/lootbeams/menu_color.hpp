@@ -127,7 +127,7 @@ struct Index {
     static AddResult addCount(std::unordered_map<std::string, int>& target,
                               std::string_view label, int count) {
         auto id = key(label);
-        if (id.empty() || count <= 0) return {AddState::same, 0};
+        if (id.empty() || count < 0) return {AddState::same, 0};
         auto [it, inserted] = target.try_emplace(std::move(id), count);
         if (inserted) return {AddState::inserted, count};
         const int previous = it->second;

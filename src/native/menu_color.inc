@@ -40,7 +40,7 @@ inline void addLegendary(Index& index, std::string_view label,
     if (stars <= 0) {
         if (const auto vanilla = const_cast<RE::ExtraDataList*>(extra)->GetLegendaryMod()) stars = 1;
     }
-    if (stars > 0) index.addItemStars(label, std::min(stars, 5));
+    index.addItemStars(label, std::clamp(stars, 0, 5));
     auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
     bool foundEffect = false;
     if (instance && instance->values && api && api->starSlot) {
