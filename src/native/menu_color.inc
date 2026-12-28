@@ -1,5 +1,3 @@
-#include "lootbeams/legendary_api.hpp"
-
 // The optional Test 4 renderers ask for a color only. No GFx values leave
 // the movie thread and no game references are resolved in the callback.
 namespace weaponui {

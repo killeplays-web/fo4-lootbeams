@@ -1,5 +1,8 @@
 #pragma once
 #include <RE/Fallout.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 #include <atomic>
 #include <cstddef>

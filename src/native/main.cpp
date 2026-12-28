@@ -7,6 +7,7 @@
 #include <Scaleform/G/GFx_Movie.h>
 #include <Scaleform/G/GFx_Value.h>
 #include "lootbeams/menu_color.hpp"
+#include "lootbeams/legendary_api.hpp"
 #include <RE/B/bhkPickData.h>
 #include <RE/C/COL_LAYER.h>
 #include "lootbeams/encounter.hpp"
