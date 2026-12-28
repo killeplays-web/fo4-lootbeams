@@ -148,8 +148,9 @@ public:
             stars = cache[page].lookupStars(name, effect);
         }
         const int existing = static_cast<int>(trailingStars(name));
-        const int result = stars > 0 ? -std::min(stars, 5)
-                                     : (existing > 0 ? -std::min(existing, 5) : 0);
+        const int result = stars > 0
+            ? (existing > 0 ? -std::min(stars, 5) : std::min(stars, 5))
+            : (existing > 0 ? -std::min(existing, 5) : 0);
         *p.retVal = result;
     }
 };
