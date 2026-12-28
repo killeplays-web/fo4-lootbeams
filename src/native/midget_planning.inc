@@ -339,7 +339,7 @@ inline void frame(RE::PlayerCharacter& player, float dt) {
         requested.erase(requested.begin());
     } else if (plan.attempt >= encounter::attempts) {
         REX::INFO("Loot Midget {:08X}: no safe position after {} {} probes; skipping",
-                  plan.id,plan.attempt,plan.testRoll ? "test-placement" : "container-placement");
+                  plan.id,plan.attempt,"safe-placement");
         requested.erase(requested.begin());
     }
 }
