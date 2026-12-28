@@ -66,11 +66,12 @@ inline bool F4SEAPI install(Scaleform::GFx::Movie* movie, Scaleform::GFx::Value*
     return plugin->SetMember("WeaponColor", fn);
 }
 inline int color(RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
-    if (object && object->As<RE::TESObjectWEAP>()) {
-        if (auto rating = classify(object, extra))
-            return rgb(visual::rarityColor(static_cast<unsigned>(rating->tier)));
-    }
-    return unchanged;
+    // Use the exact classifier and palette used by world-beam selection. Do
+    // not narrow menu colors to weapons: supported armor, ammo, aid and
+    // collectible tiers must receive their corresponding beam colors too.
+    return resolveColor(classify(object, extra), [](unsigned tier) {
+        return visual::rarityColor(tier);
+    });
 }
 inline void collect(RE::TESObjectREFR& owner, Index& index) {
     auto list = owner.inventoryList;

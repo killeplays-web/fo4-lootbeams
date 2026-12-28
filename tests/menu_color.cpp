@@ -6,6 +6,16 @@ void check(bool value) { if (!value) std::abort(); }
 int main() {
     static_assert(rgb(styles[unsigned(Tier::seraph)].color) == 0xFF9AB8);
     static_assert(rgb(styles[unsigned(Tier::pearlescent)].color) == 0x00FFFF);
+    // Every tier emitted by beam classification must be convertible to a
+    // menu color, including the non-rarity collectible, health and drug tiers.
+    auto palette = [](unsigned tier) { return styles[tier].color; };
+    for (unsigned tier = 0; tier < styles.size(); ++tier) {
+        const std::optional<Rating> rating{
+            Rating{static_cast<Tier>(tier), 0.5f, 1.0f}
+        };
+        check(resolveColor(rating, palette) == rgb(styles[tier].color));
+    }
+    check(resolveColor(std::optional<Rating>{}, palette) == unchanged);
     Index index;
     const std::string star = "\xE2\x98\x85";
     index.add(star + " Service Rifle", 0xff8000);

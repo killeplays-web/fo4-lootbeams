@@ -11,6 +11,13 @@ constexpr int rgb(Color color) {
     auto channel = [](float v) { return int(std::clamp(v, 0.f, 1.f) * 255.f + .5f); };
     return (channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b);
 }
+// Resolve every classified beam tier through the caller's palette. The menu
+// path uses this same adapter for weapons, armor, ammo, aid and collectibles.
+template <class Palette>
+inline int resolveColor(const std::optional<Rating>& rating, Palette&& palette) {
+    if (!rating) return unchanged;
+    return rgb(palette(static_cast<unsigned>(rating->tier)));
+}
 // Match the underlying game display name whether B21 places its star run
 // before or after the label. Normalize ASCII case and repeated whitespace,
 // but preserve item counts, embedded symbols, and all other suffixes.
