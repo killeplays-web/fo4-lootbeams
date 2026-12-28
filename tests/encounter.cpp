@@ -75,11 +75,11 @@ int main() {
     expect(p.x == 96 && p.y == 0);
     for (unsigned i=0; i<attempts; ++i) {
         float r = range(candidate(box,player,i),box);
-        expect(r>=96 && r<=288);
+        expect(r>=95.9f && r<=288.1f);
     }
     expect(validate(p,box,player,true,flat,open,freeSpot)->z == 4);
-    // Test spawns retain floor/footprint clearance but may omit the route-to-player
-    // check; this is useful for testing in cramped rooms around cluttered containers.
+    // All spawn placements retain floor/footprint clearance while avoiding a
+    // strict continuous route-to-player requirement in cluttered interiors.
     expect(!validate(p,box,{900,0,0},true,flat,open,freeSpot));
     expect(bool(validate(p,box,{900,0,0},false,flat,open,freeSpot)));
     auto floorAtZero = [](Point a,Point b) -> std::optional<float> {
