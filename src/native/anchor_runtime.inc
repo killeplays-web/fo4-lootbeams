@@ -240,13 +240,17 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
         unsigned budget = 256;
 
         auto visit = [&](auto&& self, RE::NiAVObject* obj, const std::string& parent,
-                         unsigned depth) -> void {
+                         bool excludedParent, unsigned depth) -> void {
             if (!obj || !budget || depth > 12) {
                 return;
             }
             --budget;
             const auto name = anchorName(*obj);
             const bool explicitAnchor = anchoring::explicitName(name);
+            const bool excludedNode = excludedParent || anchoring::excluded(name);
+            if (excludedNode) {
+                return;
+            }
             if (obj->GetAppCulled() && !explicitAnchor) {
                 return;
             }
@@ -274,13 +278,13 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                 for (auto& child : node->children) {
                     if (child) {
                         path.push_back(ordinal++);
-                        self(self, child.get(), context, depth + 1);
+                        self(self, child.get(), context, excludedNode, depth + 1);
                         path.pop_back();
                     }
                 }
             }
         };
-        visit(visit, &root, "", 0);
+        visit(visit, &root, "", false, 0);
         if (auto selected = anchoring::choose(scores, melee)) {
             auto chosen = *selected;
             bool triangle = false;

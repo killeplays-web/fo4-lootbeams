@@ -47,7 +47,15 @@ int main() {
     check(semantic("Handle", false) == -.8f);
     check(semantic("TireIron", true) == 1.f);
     check(semantic("Collision", true) == -.8f);
+    check(excluded("Collision:0"));
+    check(excluded("bhkCollision"));
+    check(!excluded("WalkingCane:0"));
+    check(semantic("WalkingCane:0", true) == 1.f);
+    check(semantic("KatanaBlade:0", true) == 1.f);
     check(choose(tireIron, true) == 1);
+    std::vector<Shape> cane{{{0, 0, 0}, 32, "WalkingCane:0", "", false},
+                             {{0, 0, 0}, 80, "Collision:0", "", false}};
+    check(choose(cane, true) == 0);
 
     // Concave L-shaped surface: its area centroid sits in empty space. The
     // projected anchor must land on one of the actual inner edges, not hover
