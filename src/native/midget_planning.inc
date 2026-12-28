@@ -10,7 +10,24 @@ struct Plan {
     unsigned attempt{};
 };
 inline std::vector<Plan> requested;
-inline void clearPlans() { requested.clear(); hudTarget = 0; }
+inline encounter::TestRollQueue testRolls;
+inline void clearPlans() {
+    requested.clear();
+    hudTarget = 0;
+    testRolls.clear();
+}
+inline void queueTest() {
+    if (!session || !enabled) {
+        REX::WARN("Loot Midget test ignored: enable Loot Midgets first");
+        return;
+    }
+    if (!testRolls.enqueue(8)) {
+        REX::WARN("Loot Midget test queue is full (8 pending)");
+        return;
+    }
+    REX::INFO("Loot Midget test queued: next eligible container gets a guaranteed 100% roll ({} pending)",
+              testRolls.count);
+}
 inline RE::TESObjectREFR* containerRef(RE::TESFormID id, RE::PlayerCharacter& player) {
     if (!id || id >= 0xFF000000) return nullptr;
     auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(id);
@@ -67,7 +84,8 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
     auto container = ref->GetObjectReference()->As<RE::TESObjectCONT>();
     const auto model = container->GetModel();
     const auto source = static_cast<unsigned>(midget::sourceFor(model ? model : ""));
-    const auto chance = chances[source];
+    const bool testRoll = testRolls.pending();
+    const auto chance = testRolls.chance(chances[source]);
     if (!chance) return;
     bool won;
     {
@@ -77,13 +95,16 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
             REX::WARN("Loot Midget {:08X}: queue full or catalog unavailable, no roll", id);
             return;
         }
-        // Both triggers consume the very same ID, including misses.
+        // Both triggers consume the very same ID, including misses. A queued
+        // test is spent only when this eligible container reaches its roll.
         won = ledger.consume(id, chance, roll);
+        if (testRoll) testRolls.consume();
     }
-    if (debug || won) {
-        REX::INFO("Loot Midget {:08X}: {} model {} category {} chance {}% {}",
+    if (debug || won || testRoll) {
+        REX::INFO("Loot Midget {:08X}: {} model {} category {} chance {}% {}{}",
                   id, trigger == encounter::Trigger::quickLoot ? "QuickLoot" : "unlock",
-                  model ? model : "", source, chance, won ? "won" : "miss");
+                  model ? model : "", source, chance, won ? "won" : "miss",
+                  testRoll ? " [TEST]" : "");
     }
     if (!won) return;
     auto plan = makePlan(id);

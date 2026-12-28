@@ -58,12 +58,28 @@ public:
         }
     }
 };
+class QueueMidgetTest final : public Scaleform::GFx::FunctionHandler {
+public:
+    void Call(const Params& p) override {
+        if (!p.retVal) return;
+        *p.retVal = false;
+        if (p.argCount != 0) return;
+        if (auto tasks = F4SE::GetTaskInterface()) {
+            tasks->AddTask([] { lootmidget::queueTest(); });
+            *p.retVal = true;
+        }
+    }
+};
 inline bool F4SEAPI install(Scaleform::GFx::Movie* movie, Scaleform::GFx::Value* plugin) {
     if (!movie || !plugin) return false;
     static Lookup lookup;
-    Scaleform::GFx::Value fn;
+    static QueueMidgetTest queueTest;
+    Scaleform::GFx::Value fn, testFn;
     movie->CreateFunction(&fn, &lookup);
-    return plugin->SetMember("WeaponColor", fn);
+    movie->CreateFunction(&testFn, &queueTest);
+    const bool colorReady = plugin->SetMember("WeaponColor", fn);
+    const bool testReady = plugin->SetMember("QueueMidgetTest", testFn);
+    return colorReady && testReady;
 }
 inline int color(RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
     // Use the exact classifier and palette used by world-beam selection. Do

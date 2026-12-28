@@ -28,6 +28,7 @@
 #include <RE/T/TESObjectBOOK.h>
 #include "lootbeams/loot_midget.hpp"
 namespace { bool legendary(const RE::ExtraDataList*); }
+namespace lootmidget { inline void queueTest(); }
 #include "death_drop.hpp"
 #include "visual.hpp"
 #include <atomic>

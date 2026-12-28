@@ -295,6 +295,19 @@
           }
         },
         {
+          "id": "testQueueMidget",
+          "type": "button",
+          "text": "Test next container",
+          "buttonText": "Queue one test spawn",
+          "help": "Requires Loot Midgets enabled. Arms one guaranteed 100% roll for the next eligible, unused container and queues one Loot Midget spawn. Does not change normal category chances. Existing safe-placement checks still apply.",
+          "action": {
+            "type": "CallExternalFunction",
+            "plugin": "LootBeams",
+            "function": "QueueMidgetTest",
+            "params": []
+          }
+        },
+        {
           "id": "iChanceDresser:LootMidget",
           "text": "Dressers, desks and cabinets (%)",
           "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",

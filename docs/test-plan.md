@@ -22,7 +22,8 @@ Use a separate save on Fallout 4 AE 1.11.240.
 
 ## Experimental Loot Midgets
 
-- Enable the feature and debug logging. Check registration of the HUD, lock-change and reset listeners. Set one category at a time to 100% and the others to 0%. Try a fresh dresser, ammo box, trash can, mailbox and safe.
+- Enable the feature and debug logging. Press **Test next container** once, then open the next eligible unused container. Confirm a single 100% test roll and exactly one queued spawn; verify normal category chances are unchanged. The request should remain armed when an ineligible, distant, already-used, or not-yet-ready container is encountered.
+- Check registration of the HUD, lock-change and reset listeners. Set one category at a time to 100% and the others to 0%. Try a fresh dresser, ammo box, trash can, mailbox and safe.
 - Approach nearby enemies, loot a corpse and unlock a door. None should trigger a roll. Aim at an eligible unlocked container. QuickLoot alone should trigger once, before any transfer. Repeat with an owned container in stealing mode.
 - Inspect a locked safe, fail a pick and cancel. Confirm zero rolls. Successfully unlock it and check for a single roll even when QuickLoot appears immediately afterward. Repeat with a key. Locking a container must never trigger a roll.
 - Scroll, take an item, reopen, change the chance and reload a save made after the roll. Confirm one logged result per reference, including a miss. Verify two different references of the same base roll independently and a real container reset permits another roll.

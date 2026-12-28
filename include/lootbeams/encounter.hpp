@@ -17,6 +17,27 @@ constexpr bool eligible(Trigger trigger, bool locked, bool hasLock) {
     return !locked && (trigger == Trigger::quickLoot || hasLock);
 }
 
+// One-shot guaranteed rolls requested by the MCM test button. Requests are
+// consumed only when an eligible, unused container actually gets a roll.
+struct TestRollQueue {
+    unsigned count{};
+    constexpr bool enqueue(unsigned limit = 8) {
+        if (!limit || count >= limit) return false;
+        ++count;
+        return true;
+    }
+    constexpr bool pending() const { return count != 0; }
+    constexpr unsigned chance(unsigned configured) const {
+        return pending() ? 100u : configured;
+    }
+    constexpr bool consume() {
+        if (!pending()) return false;
+        --count;
+        return true;
+    }
+    constexpr void clear() { count = 0; }
+}
+
 // A HUD refresh can repeat the same handle. Only the first unlocked
 // state on a new target is an opening. An empty or locked panel rearms it.
 constexpr bool hudOpened(ID previous, ID current) {

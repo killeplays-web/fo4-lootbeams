@@ -4,6 +4,16 @@
 using namespace lootbeams::encounter;
 void expect(bool b) { if (!b) std::abort(); }
 int main() {
+    TestRollQueue testRolls;
+    expect(testRolls.chance(0) == 0 && !testRolls.pending());
+    expect(testRolls.enqueue() && testRolls.enqueue());
+    expect(testRolls.pending() && testRolls.chance(0) == 100 && testRolls.chance(35) == 100);
+    expect(testRolls.consume() && testRolls.pending() && testRolls.count == 1);
+    expect(testRolls.consume() && !testRolls.pending() && testRolls.chance(35) == 35);
+    for (unsigned i = 0; i < 8; ++i) expect(testRolls.enqueue());
+    expect(!testRolls.enqueue(8) && testRolls.count == 8);
+    testRolls.clear();
+    expect(!testRolls.pending() && testRolls.chance(0) == 0);
     expect(checkSpawn(false, true, 1.f, 2.f) == SpawnCheck::wait);
     expect(checkSpawn(true, false, .8f, .8f) == SpawnCheck::wait);
     expect(checkSpawn(true, true, .05f, 2.f) == SpawnCheck::wait);
