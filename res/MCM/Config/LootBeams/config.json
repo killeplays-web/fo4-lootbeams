@@ -295,7 +295,6 @@
           }
         },
         {
-          "id": "testQueueMidget",
           "type": "button",
           "text": "Test next container",
           "buttonText": "Queue one test spawn",

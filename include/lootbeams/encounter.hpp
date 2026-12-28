@@ -36,7 +36,7 @@ struct TestRollQueue {
         return true;
     }
     constexpr void clear() { count = 0; }
-}
+};
 
 // A HUD refresh can repeat the same handle. Only the first unlocked
 // state on a new target is an opening. An empty or locked panel rearms it.
