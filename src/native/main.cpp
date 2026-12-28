@@ -1,4 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+
 #include <RE/Fallout.h>
 #include <RE/B/BarterMenu.h>
 #include <RE/C/ContainerMenu.h>
