@@ -78,6 +78,10 @@ int main() {
         expect(r>=100 && r<=165);
     }
     expect(validate(p,box,player,true,flat,open,freeSpot)->z == 4);
+    // Test spawns retain floor/footprint clearance but may omit the route-to-player
+    // check; this is useful for testing in cramped rooms around cluttered containers.
+    expect(!validate(p,box,{900,0,0},true,flat,open,freeSpot));
+    expect(bool(validate(p,box,{900,0,0},false,flat,open,freeSpot)));
     auto floorAtZero = [](Point a,Point b) -> std::optional<float> {
         if (a.z < 0 || b.z > 0) return {};
         return 0;

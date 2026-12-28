@@ -8,6 +8,7 @@ struct Plan {
     SpawnBase base{};
     RE::TESObjectWEAP* weapon{};
     unsigned attempt{};
+    bool testRoll{};
 };
 inline std::vector<Plan> requested;
 inline encounter::TestRollQueue testRolls;
@@ -108,6 +109,7 @@ inline void onContainer(RE::TESFormID id, encounter::Trigger trigger) {
     }
     if (!won) return;
     auto plan = makePlan(id);
+    plan.testRoll = testRoll;
     if (!plan.base.npc) {
         REX::WARN("Loot Midget {:08X}: no NPC template available", id);
         return;
@@ -331,12 +333,16 @@ inline void frame(RE::PlayerCharacter& player, float dt) {
     }
     const auto candidate = encounter::candidate(point(ref->GetPosition()),
                                                  point(player.GetPosition()),plan.attempt++);
-    if (auto spot = probe(player,*ref,candidate,true)) {
+    // A test roll still requires a grounded, vacant, clear actor footprint.
+    // It skips only the normal encounter's continuous route-to-player test,
+    // which can reject containers inside cluttered rooms even when a nearby
+    // safe spawn point exists.
+    if (auto spot = probe(player,*ref,candidate,!plan.testRoll)) {
         release(player,*ref,plan,*spot);
         requested.erase(requested.begin());
     } else if (plan.attempt >= encounter::attempts) {
-        REX::INFO("Loot Midget {:08X}: no safe position after {} container placement probes; skipping",
-                  plan.id,plan.attempt);
+        REX::INFO("Loot Midget {:08X}: no safe position after {} {} probes; skipping",
+                  plan.id,plan.attempt,plan.testRoll ? "test-placement" : "container-placement");
         requested.erase(requested.begin());
     }
 }

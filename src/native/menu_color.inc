@@ -13,9 +13,8 @@ inline unsigned hudRevision{};
 inline Time::time_point next{};
 inline std::array<Time::time_point,count> nextWarm{};
 inline std::atomic_bool debug{};
-inline std::array<std::atomic_uint,count> lookupLogs{};
-inline std::atomic_uint stackDiagnosticLogs{};
-inline std::atomic_uint collisionDiagnosticLogs{};
+inline std::array<std::atomic_uint,count> lookupHitLogs{}, lookupMissLogs{};
+inline std::array<std::atomic_uint,count> stackDiagnosticLogs{}, collisionDiagnosticLogs{};
 inline void request(Page page) {
     requests.fetch_or(1u << static_cast<unsigned>(page), std::memory_order_relaxed);
 }
@@ -55,8 +54,13 @@ public:
         }
         *p.retVal = value;
         if (debug.load(std::memory_order_relaxed)) {
-            const auto seen = lookupLogs[page].fetch_add(1, std::memory_order_relaxed);
-            if (seen < 12) REX::INFO("WeaponColor query: page {} name [{}] -> {}", page, name, value);
+            if (value == unchanged) {
+                const auto seen = lookupMissLogs[page].fetch_add(1, std::memory_order_relaxed);
+                if (seen < 16) REX::INFO("WeaponColor miss: page {} name [{}]", page, name);
+            } else {
+                const auto seen = lookupHitLogs[page].fetch_add(1, std::memory_order_relaxed);
+                if (seen < 80) REX::INFO("WeaponColor hit: page {} name [{}] -> #{:06X}", page, name, value);
+            }
         }
     }
 };
@@ -126,17 +130,21 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
             const auto instance = weapon && extra ? extra->GetByType<RE::ExtraInstanceData>() : nullptr;
             const bool validInstance = instance && instance->base == weapon && instance->data;
             const int tier = rating ? static_cast<int>(rating->tier) : -1;
-            const auto seen = stackDiagnosticLogs.fetch_add(1, std::memory_order_relaxed);
-            if (seen < 120) {
-                REX::INFO("Menu stack page {} form {:08X} [{}]: extra={} weapon={} instance={} validInstance={} tier={} rgb={}",
-                          static_cast<unsigned>(page), row.item.object->GetFormID(), name,
-                          extra != nullptr, weapon != nullptr, instance != nullptr, validInstance, tier, tint);
+            const auto pageIndex = static_cast<unsigned>(page);
+            if (weapon && pageIndex < count) {
+                const auto seen = stackDiagnosticLogs[pageIndex].fetch_add(1, std::memory_order_relaxed);
+                if (seen < 80) {
+                    REX::INFO("Menu weapon page {} form {:08X} [{}]: extra={} instance={} validInstance={} tier={} rgb=#{:06X}",
+                              pageIndex, row.item.object->GetFormID(), name,
+                              extra != nullptr, instance != nullptr, validInstance, tier,
+                              tint == unchanged ? 0xFFFFFF : tint);
+                }
             }
-            if (added.state == AddState::conflict) {
-                const auto collisions = collisionDiagnosticLogs.fetch_add(1, std::memory_order_relaxed);
+            if (added.state == AddState::conflict && pageIndex < count) {
+                const auto collisions = collisionDiagnosticLogs[pageIndex].fetch_add(1, std::memory_order_relaxed);
                 if (collisions < 40) {
                     REX::WARN("Menu color name collision page {} [{}] form {:08X}: previous RGB {} incoming RGB {}; lookup vetoed",
-                              static_cast<unsigned>(page), name, row.item.object->GetFormID(),
+                              pageIndex, name, row.item.object->GetFormID(),
                               added.previous, tint);
                 }
             }
