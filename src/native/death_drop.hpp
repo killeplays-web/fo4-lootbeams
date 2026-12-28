@@ -175,27 +175,10 @@ inline Stacks readStacks(RE::BGSInventoryItem& item) {
     }
     return out;
 }
-// Match the engine's equipped instance to inventory identity while the read lock is held.
-inline void identifyHand(RE::Actor& actor, RE::BGSInventoryItem& item, LiveHand& hand) {
-    RE::BGSEquipIndex slot{};
-    slot.index = 0;
-    using GetCurrentWeapon = RE::BGSObjectInstance (RE::Actor::*)(RE::BGSEquipIndex);
-    REL::Relocation<GetCurrentWeapon> getCurrentWeapon{REL::ID(2231092)};
-    auto equipped = getCurrentWeapon(&actor, slot);
-    if (!equipped.object || equipped.object != item.object || !equipped.instanceData) return;
-    std::optional<Identity> match;
-    std::uint32_t index = 0;
-    for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
-        auto extra = stack->extra.get();
-        if (!extra) continue;
-        auto data = extra->GetByType<RE::ExtraInstanceData>();
-        if (!data || data->data.get() != equipped.instanceData.get()) continue;
-        auto key = identity(item, index, extra);
-        if (match && *match != key) return;
-        match = std::move(key);
-    }
-    hand.actual = std::move(match);
-}
+// Actor::GetCurrentWeapon walks the runtime OMOD instance in Fallout 4. Some
+// modded weapons carry placeholder OMODs that can crash inside that engine
+// query. LiveHand therefore uses the inventory stack's equipped flag; its
+// conservative reconciliation rejects multiple distinct equipped identities.
 inline bool creatureInventory(RE::Actor& actor) {
     auto race = actor.race;
     if (!race) return false;
@@ -215,11 +198,6 @@ inline void observe(RE::Actor& actor, RE::BGSInventoryItem& item, DeathGuard& gu
         if (!guard.hand && !weapon->IsThrownWeapon() && !weapon->IsBoundWeapon() &&
             !weapon->IsEmbeddedWeapon()) {
             guard.hand = LiveHand{id, stacks};
-            identifyHand(actor, item, *guard.hand);
-            if (guard.hand->actual) {
-                for (auto& row : guard.equipped.at(id))
-                    if (row.key == *guard.hand->actual) row.equipped = true;
-            }
         }
         break;
     }

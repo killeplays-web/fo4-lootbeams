@@ -105,6 +105,8 @@ struct AddResult {
 };
 struct Index {
     std::unordered_map<std::string, int> entries;
+    std::unordered_map<std::string, int> itemStars;
+    std::unordered_map<std::string, int> effectStars;
     AddResult add(std::string_view label, int color) {
         auto id = key(label);
         if (id.empty()) return {AddState::same, unchanged};
@@ -121,5 +123,29 @@ struct Index {
         auto it = entries.find(key(label));
         return it == entries.end() ? unchanged : it->second;
     }
+    bool contains(std::string_view label) const { return entries.contains(key(label)); }
+    static AddResult addCount(std::unordered_map<std::string, int>& target,
+                              std::string_view label, int count) {
+        auto id = key(label);
+        if (id.empty() || count <= 0) return {AddState::same, 0};
+        auto [it, inserted] = target.try_emplace(std::move(id), count);
+        if (inserted) return {AddState::inserted, count};
+        const int previous = it->second;
+        if (previous == count) return {AddState::same, previous};
+        it->second = -1;
+        return {AddState::conflict, previous};
+    }
+    AddResult addItemStars(std::string_view label, int count) { return addCount(itemStars, label, count); }
+    AddResult addEffectStars(std::string_view label, int count) { return addCount(effectStars, label, count); }
+    int lookupStars(std::string_view label, bool effect = false) const {
+        const auto& map = effect ? effectStars : itemStars;
+        auto it = map.find(key(label));
+        return it != map.end() && it->second > 0 ? it->second : 0;
+    }
+    bool containsStars(std::string_view label, bool effect = false) const {
+        const auto& map = effect ? effectStars : itemStars;
+        return map.contains(key(label));
+    }
+    void clear() { entries.clear(); itemStars.clear(); effectStars.clear(); }
 };
 }

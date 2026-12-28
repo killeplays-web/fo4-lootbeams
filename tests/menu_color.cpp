@@ -60,4 +60,16 @@ int main() {
     check(index.lookup("Custom") == unchanged);
     index.add(star, 0x00ffff);
     check(index.lookup("") == unchanged);
+    Index stars;
+    check(stars.addItemStars("Legendary Rifle " + star + star, 2).state == AddState::inserted);
+    check(stars.lookupStars("Legendary Rifle") == 2);
+    check(stars.addItemStars("Legendary Rifle", 2).state == AddState::same);
+    check(stars.addItemStars("Legendary Rifle", 1).state == AddState::conflict);
+    check(stars.lookupStars("Legendary Rifle") == 0);
+    check(stars.addEffectStars("Explosive", 1).state == AddState::inserted);
+    check(stars.addEffectStars("Quickdraw", 2).state == AddState::inserted);
+    check(stars.lookupStars("Explosive", true) == 1);
+    check(stars.lookupStars("Quickdraw", true) == 2);
+    stars.clear();
+    check(stars.lookupStars("Quickdraw", true) == 0 && stars.entries.empty());
 }

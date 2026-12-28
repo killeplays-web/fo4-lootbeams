@@ -1,3 +1,5 @@
+#include "lootbeams/legendary_api.hpp"
+
 // The optional Test 4 renderers ask for a color only. No GFx values leave
 // the movie thread and no game references are resolved in the callback.
 namespace weaponui {
@@ -18,6 +20,50 @@ inline std::array<std::atomic_uint,count> stackDiagnosticLogs{}, collisionDiagno
 inline void request(Page page) {
     requests.fetch_or(1u << static_cast<unsigned>(page), std::memory_order_relaxed);
 }
+inline unsigned trailingStars(std::string_view label) {
+    constexpr std::string_view star = "\xE2\x98\x85";
+    auto space = [](char c) { return c == ' ' || c == '\\t' || c == '\\r' || c == '\\n'; };
+    while (!label.empty() && space(label.back())) label.remove_suffix(1);
+    unsigned count = 0;
+    while (label.ends_with(star)) {
+        ++count;
+        label.remove_suffix(star.size());
+        while (!label.empty() && space(label.back())) label.remove_suffix(1);
+    }
+    return count;
+}
+inline void addLegendary(Index& index, std::string_view label,
+                         RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
+    if (!object || !extra) return;
+    const auto* api = legendaryapi::get();
+    int stars = api && api->itemStars ? api->itemStars(object, extra) : 0;
+    if (stars <= 0) {
+        if (const auto vanilla = const_cast<RE::ExtraDataList*>(extra)->GetLegendaryMod()) stars = 1;
+    }
+    if (stars > 0) index.addItemStars(label, std::min(stars, 5));
+    auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
+    bool foundEffect = false;
+    if (instance && instance->values && api && api->starSlot) {
+        for (const auto& entry : instance->GetIndexData()) {
+            if (entry.disabled) continue;
+            auto mod = RE::TESForm::GetFormByID<RE::BGSMod::Attachment::Mod>(entry.objectID);
+            if (!mod) continue;
+            const int slot = api->starSlot(mod);
+            if (slot > 0 && slot <= 5) {
+                if (const auto name = mod->GetFullName(); name && *name) {
+                    index.addEffectStars(name, slot);
+                    foundEffect = true;
+                }
+            }
+        }
+    }
+    if (!foundEffect) {
+        if (const auto vanilla = const_cast<RE::ExtraDataList*>(extra)->GetLegendaryMod()) {
+            if (const auto name = vanilla->GetFullName(); name && *name)
+                index.addEffectStars(name, 1);
+        }
+    }
+}
 inline void reset() {
     std::lock_guard guard(mutex);
     cache = {};
@@ -32,7 +78,7 @@ inline void target(RE::ObjectRefHandle owner) {
     if (owner.get_handle() == hud.get_handle()) return;
     hud = owner;
     ++hudRevision;
-    cache[quick].entries.clear();
+    cache[quick].clear();
     if (owner.get_handle()) request(quick);  // QuickLoot state arrives before its rows render.
 }
 class Lookup final : public Scaleform::GFx::FunctionHandler {
@@ -44,16 +90,24 @@ public:
             !p.args[0].IsString() || !p.args[1].IsString()) return;
         const auto kind = p.args[0].GetString();
         const auto name = p.args[1].GetString();
-        if (!kind || !kind[0] || kind[1] || kind[0] < '0' || kind[0] > '5' || !name || !*name) return;
-        const auto page = static_cast<unsigned>(kind[0] - '0');
-        request(static_cast<Page>(page));
+        if (!kind || !kind[0] || kind[1] || !name || !*name) return;
         int value = unchanged;
-        {
+        unsigned page = examine;
+        if (kind[0] == 'x') {
+            request(examine);
+            request(workbench);
+            std::lock_guard guard(mutex);
+            value = cache[examine].contains(name) ? cache[examine].lookup(name)
+                                                    : cache[workbench].lookup(name);
+        } else {
+            if (kind[0] < '0' || kind[0] > '5') return;
+            page = static_cast<unsigned>(kind[0] - '0');
+            request(static_cast<Page>(page));
             std::lock_guard guard(mutex);
             value = cache[page].lookup(name);
         }
         *p.retVal = value;
-        if (debug.load(std::memory_order_relaxed)) {
+        if (debug.load(std::memory_order_relaxed) && kind[0] != 'x') {
             if (value == unchanged) {
                 const auto seen = lookupMissLogs[page].fetch_add(1, std::memory_order_relaxed);
                 if (seen < 16) REX::INFO("WeaponColor miss: page {} name [{}]", page, name);
@@ -62,6 +116,41 @@ public:
                 if (seen < 80) REX::INFO("WeaponColor hit: page {} name [{}] -> #{:06X}", page, name, value);
             }
         }
+    }
+};
+class LookupStars final : public Scaleform::GFx::FunctionHandler {
+public:
+    void Call(const Params& p) override {
+        if (!p.retVal) return;
+        *p.retVal = 0;
+        if (!enabled || !active || p.argCount != 3 || !p.args ||
+            !p.args[0].IsString() || !p.args[1].IsString() || !p.args[2].IsString()) return;
+        const auto pageText = p.args[0].GetString();
+        const auto name = p.args[1].GetString();
+        const auto kind = p.args[2].GetString();
+        if (!pageText || !pageText[0] || pageText[1] || !name || !*name ||
+            !kind || kind[1] || (kind[0] != 'i' && kind[0] != 'e')) return;
+        const bool effect = kind[0] == 'e';
+        int stars = 0;
+        if (pageText[0] == 'x') {
+            request(examine);
+            request(workbench);
+            std::lock_guard guard(mutex);
+            const auto& first = cache[examine];
+            const auto& second = cache[workbench];
+            stars = first.containsStars(name, effect) ? first.lookupStars(name, effect)
+                                                        : second.lookupStars(name, effect);
+        } else {
+            if (pageText[0] < '0' || pageText[0] > '5') return;
+            const auto page = static_cast<unsigned>(pageText[0] - '0');
+            request(static_cast<Page>(page));
+            std::lock_guard guard(mutex);
+            stars = cache[page].lookupStars(name, effect);
+        }
+        const int existing = static_cast<int>(trailingStars(name));
+        const int result = stars > 0 ? -std::min(stars, 5)
+                                     : (existing > 0 ? -std::min(existing, 5) : 0);
+        *p.retVal = result;
     }
 };
 class QueueMidgetTest final : public Scaleform::GFx::FunctionHandler {
@@ -79,13 +168,16 @@ public:
 inline bool F4SEAPI install(Scaleform::GFx::Movie* movie, Scaleform::GFx::Value* plugin) {
     if (!movie || !plugin) return false;
     static Lookup lookup;
+    static LookupStars lookupStars;
     static QueueMidgetTest queueTest;
-    Scaleform::GFx::Value fn, testFn;
+    Scaleform::GFx::Value fn, starsFn, testFn;
     movie->CreateFunction(&fn, &lookup);
+    movie->CreateFunction(&starsFn, &lookupStars);
     movie->CreateFunction(&testFn, &queueTest);
     const bool colorReady = plugin->SetMember("WeaponColor", fn);
+    const bool starsReady = plugin->SetMember("WeaponStars", starsFn);
     const bool testReady = plugin->SetMember("QueueMidgetTest", testFn);
-    return colorReady && testReady;
+    return colorReady && starsReady && testReady;
 }
 inline int color(const std::optional<Rating>& rating) {
     return resolveColor(rating, [](unsigned tier) {
@@ -124,6 +216,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
         const auto rating = classify(row.item.object, extra);
         const int tint = color(rating);
         const auto added = index.add(name, tint);
+        addLegendary(index, name, row.item.object, extra);
 
         if (debug.load(std::memory_order_relaxed)) {
             const auto weapon = row.item.object->As<RE::TESObjectWEAP>();
@@ -205,7 +298,9 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
                 if (obj) {
                     if (auto label = menu->GetCurrentName(); label && *label) {
                         std::string name(label);
-                        result.add(name, color(obj,menu->GetItemExtraDataList()));
+                        auto extra = menu->GetItemExtraDataList();
+                        result.add(name, color(obj,extra));
+                        addLegendary(result, name, obj, extra);
                     }
                 }
             }
