@@ -72,10 +72,10 @@ int main() {
     auto open = [](Point,Point){return true;};
     auto freeSpot = [](Point){return true;};
     auto p = candidate(box,player,0);
-    expect(p.x == 104 && p.y == 0);
+    expect(p.x == 96 && p.y == 0);
     for (unsigned i=0; i<attempts; ++i) {
         float r = range(candidate(box,player,i),box);
-        expect(r>=100 && r<=165);
+        expect(r>=96 && r<=288);
     }
     expect(validate(p,box,player,true,flat,open,freeSpot)->z == 4);
     // Test spawns retain floor/footprint clearance but may omit the route-to-player

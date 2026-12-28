@@ -10,7 +10,9 @@
 namespace lootbeams::encounter {
 using ID = std::uint32_t;
 constexpr float prepareRange = 600;
-constexpr unsigned maxPrepared = 2, attempts = 12;
+// Search several compact rings around the loot source instead of retrying the
+// same six positions twice. Normal and test spawns share these safe probes.
+constexpr unsigned maxPrepared = 2, attempts = 80;
 
 enum class Trigger { quickLoot, lockChanged };
 constexpr bool eligible(Trigger trigger, bool locked, bool hasLock) {
@@ -101,11 +103,21 @@ inline float range(Point a, Point b) {
     return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 inline Point candidate(Point box, Point player, unsigned n) {
-    // First probe on the player-facing side, then fan out around the box.
-    constexpr float offsets[] = {0, .91f, -.91f, 1.57f, -1.57f, 3.14159265f};
-    float heading = std::atan2(player.y - box.y, player.x - box.x) + offsets[n % 6];
-    float radius = n < 6 ? 104.f : 160.f;
-    return {box.x + radius * std::cos(heading), box.y + radius * std::sin(heading), box.z};
+    // Search the player-facing gap first, then sweep the sides and back of the
+    // source. Five rings keep every candidate close to the loot source while
+    // giving cluttered rooms substantially more than six unique positions.
+    constexpr float offsets[] = {
+        0.f, -.39269908f, .39269908f, -.78539816f, .78539816f,
+        -1.17809725f, 1.17809725f, -1.57079633f, 1.57079633f,
+        -1.96349541f, 1.96349541f, -2.35619449f, 2.35619449f,
+        -2.74889357f, 2.74889357f, 3.14159265f
+    };
+    constexpr float radii[] = {96.f, 144.f, 192.f, 240.f, 288.f};
+    const float heading = std::atan2(player.y - box.y, player.x - box.x);
+    const float angle = heading + offsets[n % std::size(offsets)];
+    const float radius = radii[std::min<unsigned>(n / std::size(offsets),
+                                                   static_cast<unsigned>(std::size(radii) - 1))];
+    return {box.x + radius * std::cos(angle), box.y + radius * std::sin(angle), box.z};
 }
 
 // Sample full-size actor clearance before enabling a reference. Do not rely
@@ -115,17 +127,19 @@ std::optional<Point> validate(Point p, Point box, Point player, bool final,
                               Floor floor, Clear clear, Free vacant) {
     if (!finite(p) || !finite(box) || !finite(player)) return {};
     const float radius = std::hypot(p.x - box.x, p.y - box.y);
-    if (radius < 80 || radius > 180) return {};
+    if (radius < 80 || radius > 300) return {};
     // Wall safes and boxes on shelves can have pivots well above the floor.
     // Probe at foot height and still require a continuous walkable route.
     const float z = final ? player.z : box.z;
-    auto hit = floor(Point{p.x,p.y,z + 40}, Point{p.x,p.y,z - (final ? 36.f : 112.f)});
+    auto hit = floor(Point{p.x,p.y,z + 40}, Point{p.x,p.y,z - (final ? 36.f : 360.f)});
     if (!hit || !std::isfinite(*hit) || (final && std::abs(*hit - z) > 28)) return {};
     p.z = *hit;
-    if (std::abs(p.z - box.z) > 112 || !vacant(p)) return {};
+    if (std::abs(p.z - box.z) > 320 || !vacant(p)) return {};
     const float d = std::hypot(player.x - p.x, player.y - p.y);
     if (d < 72 || (final && d > 400)) return {};
-    constexpr std::array<Point,5> footprint{{{0,0,0},{24,0,0},{-24,0,0},{0,24,0},{0,-24,0}}};
+    // Check center, four sides and four corners at full-size NPC scale.
+    constexpr std::array<Point,9> footprint{{{0,0,0},{24,0,0},{-24,0,0},{0,24,0},{0,-24,0},
+                                              {18,18,0},{18,-18,0},{-18,18,0},{-18,-18,0}}};
     for (auto v : footprint) {
         const float x = p.x + v.x, y = p.y + v.y;
         if (v.x || v.y) {
@@ -134,9 +148,11 @@ std::optional<Point> validate(Point p, Point box, Point player, bool final,
         }
         if (!clear(Point{x,y,p.z+12}, Point{x,y,p.z+152})) return {};
     }
-    for (float h : {30.f, 88.f}) {
-        if (!clear(Point{p.x-28,p.y,p.z+h}, Point{p.x+28,p.y,p.z+h}) ||
-            !clear(Point{p.x,p.y-28,p.z+h}, Point{p.x,p.y+28,p.z+h})) return {};
+    // Horizontal clearance at low, torso and head height prevents a
+    // valid foot point from putting the full-size actor through nearby props.
+    for (float h : {30.f, 88.f, 140.f}) {
+        if (!clear(Point{p.x-32,p.y,p.z+h}, Point{p.x+32,p.y,p.z+h}) ||
+            !clear(Point{p.x,p.y-32,p.z+h}, Point{p.x,p.y+32,p.z+h})) return {};
     }
     if (final) {
         // Reject points across a partition, a drop or a break in a walkway.
