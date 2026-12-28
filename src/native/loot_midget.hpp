@@ -410,8 +410,10 @@ inline RE::ExtraDataList* defaultExtra(RE::TESBoundObject& item) {
 inline void collectMods(RE::BGSMod::Attachment::Mod* mod, unsigned depth,
                         std::unordered_set<RE::BGSMod::Attachment::Mod*>& out) {
     if (!mod || depth > 6) return;
-    RE::BGSMod::Attachment::Mod::Data data{};
-    mod->GetData(data);
+    // Mod::GetData has relocation ID 0 in the pinned CommonLib. Only the
+    // inherited attachment list is needed, just as for template combinations.
+    RE::BGSMod::Container::Data data{};
+    static_cast<const RE::BGSMod::Container&>(*mod).GetData(&data);
     if (data.attachments && data.attachmentCount) {
         for (std::uint32_t i = 0; i < data.attachmentCount; ++i) {
             collectMods(data.attachments[i].mod, depth + 1, out);
