@@ -535,10 +535,47 @@ inline bool requestLegendary(RE::TESObjectREFR& item) {
     if (!vm) return false;
     auto handle = legendaryQuestHandle(*vm);
     if (!handle) return false;
-    RE::TESObjectREFR* target = &item;
-    RE::BGSListForm* none = nullptr;
-    return vm->DispatchMethodCall(*handle, legendaryScript, "AddLegendaryMod",
-                                  RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{}, target, none, none);
+    // The pinned library's generic form packer emits the two-argument
+    // CreateObject call at slot 0x16. On AE 1.11.240 that slot requires
+    // a properties map and a third argument (the output pointer in R9).
+    // Resolve the ObjectReference before dispatch, using the actual
+    // no-properties slot, and never pass a raw form to PackVariable.
+    using ScriptObject = RE::BSTSmartPointer<RE::BSScript::Object>;
+    const auto& handles = vm->GetObjectHandlePolicy();
+    const auto itemHandle = handles.GetHandleForObject(
+        RE::BSScript::GetVMTypeID<RE::TESObjectREFR>(), &item);
+    if (itemHandle == handles.EmptyHandle()) return false;
+    constexpr auto type = "ObjectReference";
+    ScriptObject target;
+    if (!vm->FindBoundObject(itemHandle, type, false, target, false)) {
+        const auto base = REX::FModule::GetExecutingModule().GetBaseAddress();
+        RE::BSScript::IVirtualMachine* machine = std::addressof(*vm);
+        const auto slots = *reinterpret_cast<const std::uintptr_t* const*>(machine);
+        if (!slots || slots[0x17] != base + 0x2119930) {
+            REX::WARN("Loot Midget: unexpected VM CreateObject slot; skipping {:08X}", item.GetFormID());
+            return false;
+        }
+        using Create = bool (*)(RE::BSScript::IVirtualMachine*, const RE::BSFixedString&, ScriptObject&);
+        ScriptObject created;
+        const RE::BSFixedString className{type};
+        if (!reinterpret_cast<Create>(slots[0x17])(machine, className, created) || !created)
+            return false;
+        vm->GetObjectBindPolicy().BindObject(created, itemHandle);
+        if (!vm->FindBoundObject(itemHandle, type, false, target, false)) return false;
+    }
+    if (!target) return false;
+    const bool sent = vm->DispatchMethodCall(*handle, legendaryScript, "AddLegendaryMod",
+        [target](RE::BSScrapArray<RE::BSScript::Variable>& out) {
+            // The two optional FormLists are Papyrus None.
+            RE::BSScrapArray<RE::BSScript::Variable> args{std::size_t{3}};
+            args.at(0) = target;
+            args.at(1) = nullptr;
+            args.at(2) = nullptr;
+            out = std::move(args);
+            return true;
+        }, RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor>{});
+    if (sent) REX::INFO("Loot Midget legendary request queued for {:08X}", item.GetFormID());
+    return sent;
 }
 inline void tickBlessings() {
     const auto now = Clock::now();
@@ -548,20 +585,21 @@ inline void tickBlessings() {
             continue;
         }
         auto ref = it->handle.get();
-        if (!ref || ref->IsDeleted()) {
+        if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->GetParentCell()) {
             it = blessings.erase(it);
             continue;
         }
         if (::legendary(ref->extraList.get())) {
-            REX::INFO("Loot Midget legendary effect confirmed on {:08X}", it->handle.get_handle());
+            REX::INFO("Loot Midget legendary effect confirmed on {:08X}", ref->GetFormID());
             it = blessings.erase(it);
-        } else if (it->calls < 2 && requestLegendary(*ref)) {
+        } else if (!it->calls && requestLegendary(*ref)) {
             ++it->calls;
-            it->due = now + 3s;
+            // A queued call can still be running. Check once, never queue it twice.
+            it->due = now + 6s;
             ++it;
         } else {
-            REX::WARN("Loot Midget: no legendary effect attached to {:08X}; check the legendary rules",
-                      it->handle.get_handle());
+            REX::WARN("Loot Midget: legendary effect unconfirmed on {:08X}; accepted calls {}",
+                      ref->GetFormID(), it->calls);
             it = blessings.erase(it);
         }
     }
