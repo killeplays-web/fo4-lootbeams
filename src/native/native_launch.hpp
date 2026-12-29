@@ -59,7 +59,7 @@ inline float readInverseMass(const RE::hknpMotion* motion) {
     std::memcpy(&high, reinterpret_cast<const std::byte*>(motion) + 0x26, sizeof(high));
     return std::bit_cast<float>(std::uint32_t(high) << 16);
 }
-inline LaunchResult nativeLaunch(RE::TESObjectREFR& ref, float x, float y, unsigned strength, unsigned spin = 0) {
+inline LaunchResult nativeLaunch(RE::TESObjectREFR& ref, float x, float y, unsigned strength, unsigned spin = 0, bool fountain = false) {
     static NativeLaunchAPI api;
     if (!api.valid) {
         launchReason = "ABI mismatch";
@@ -134,7 +134,7 @@ inline LaunchResult nativeLaunch(RE::TESObjectREFR& ref, float x, float y, unsig
     }
     auto before = readMotionVelocity(motion);
     float invMass = readInverseMass(motion);
-    auto plan = launch::plan(before, invMass, x, y, strength);
+    auto plan = launch::plan(before, invMass, x, y, strength, fountain);
     if (!plan) {
         launchReason = "unsafe or unnecessary velocity adjustment";
         return LaunchResult::skip;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <RE/Fallout.h>
 #include <RE/B/BarterMenu.h>
+#include <RE/B/BGSSoundOutput.h>
+#include <RE/B/BGSSoundDescriptorForm.h>
+#include <deque>
 #include <RE/C/ContainerMenu.h>
 #include <RE/E/ExamineMenu.h>
 #include <Scaleform/G/GFx_FunctionHandler.h>
@@ -192,7 +195,7 @@ void scan(Clock::time_point now) {
         Key key = handle.get_handle();
         auto event = fresh.find(key);
         auto dropped = event == fresh.end() ? now - 10s : event->second;
-        if (legendaryTier(rating->tier) && options.sound && event != fresh.end() &&
+        if (legendaryTier(rating->tier) && options.sound && !lootmidget::launchAudio.contains(key) && event != fresh.end() &&
             now - dropped < 1s && sounded.insert(key).second) {
             soundDrop(obj, p);
         }

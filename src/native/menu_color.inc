@@ -12,7 +12,8 @@ inline RE::ObjectRefHandle hud;
 inline unsigned hudRevision{};
 inline std::atomic_bool urgent{};
 inline unsigned displayRevision{};
-inline std::array<unsigned,count> owners{};
+inline std::array<std::array<unsigned,3>,count> owners{};
+inline std::array<bool,count> redraw{}, redrawPlayer{};
 inline Time::time_point next{};
 inline std::array<Time::time_point,count> nextWarm{};
 inline std::atomic_bool debug{};
@@ -74,6 +75,8 @@ inline void reset() {
     std::lock_guard guard(mutex);
     cache = {};
     owners = {};
+    redraw = {};
+    redrawPlayer = {};
     ++displayRevision;
     requests = 1u << pip;  // Build the player's index before the Pip-Boy asks.
     hud = {};
@@ -219,14 +222,24 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
     struct Row {
         RE::BGSInventoryItem item;
         RE::BSTSmartPointer<RE::ExtraDataList> extra;
+        RE::BSTSmartPointer<RE::TBO_InstanceData> instance;
     };
     std::vector<Row> rows;
     {
         RE::BSAutoReadLock guard(list->rwLock);
         for (auto& item : list->data) {
             if (!item.object) continue;
-            for (auto s = item.stackData.get(); s; s = s->nextStack.get()) {
-                if (s->GetCount() > 0) rows.push_back({item,s->extra});
+            const bool equipment = item.object->IsWeapon() || item.object->As<RE::TESObjectARMO>();
+            std::uint32_t slot = 0;
+            for (auto s = item.stackData.get(); s; s = s->nextStack.get(), ++slot) {
+                if (s->GetCount() <= 0) continue;
+                Row row{item,s->extra,{}};
+                // Resolve by stack, not by base form. Never retain a borrowed instance.
+                if (equipment && (page == container || page == barter || page == pip)) {
+                    auto data = item.GetInstanceData(slot);
+                    if (data && data != item.object->GetBaseInstanceData()) row.instance.reset(data);
+                }
+                rows.push_back(std::move(row));
             }
         }
     }
@@ -238,7 +251,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
         if (!label || !*label) continue;
 
         std::string name(label);
-        const auto rating = classify(row.item.object, extra);
+        const auto rating = classify(row.item.object, extra, row.instance.get());
         const int tint = row.item.object->As<RE::TESAmmo>() && !options.blocked.contains(row.item.object->GetFormID()) ? 0xffffff : color(rating);
         const auto added = index.add(name, tint);
         addLegendary(index, name, row.item.object, extra);
@@ -249,11 +262,11 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
             const bool validInstance = instance && instance->base == weapon && instance->data;
             const int tier = rating ? static_cast<int>(rating->tier) : -1;
             const auto pageIndex = static_cast<unsigned>(page);
-            if (weapon && pageIndex < count) {
+            if ((weapon || row.item.object->As<RE::TESObjectARMO>()) && pageIndex < count) {
                 const auto seen = stackDiagnosticLogs[pageIndex].fetch_add(1, std::memory_order_relaxed);
                 if (seen < 80) {
-                    REX::INFO("Menu weapon page {} form {:08X} [{}]: extra={} instance={} validInstance={} tier={} rgb=#{:06X}",
-                              pageIndex, row.item.object->GetFormID(), name,
+                    REX::INFO("Menu equipment page {} owner {:08X} form {:08X} [{}]: stackData={} extra={} instance={} validInstance={} tier={} rgb=#{:06X}",
+                              pageIndex, owner.GetFormID(), row.item.object->GetFormID(), name, row.instance.get() != nullptr,
                               extra != nullptr, instance != nullptr, validInstance, tier,
                               tint == unchanged ? 0xFFFFFF : tint);
                 }
@@ -281,25 +294,35 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
     }
     // The two lists may show identically named stacks with different rolls.
     // Player rows use page 0. Pages 1 and 2 belong exclusively to the other owner.
-    auto warm = [&](Page page, unsigned owner) {
+    auto warm = [&](Page page, std::array<unsigned,3> owner) {
+        const bool open = owner != std::array<unsigned,3>{};
         if (owners[page] != owner) {
             owners[page] = owner;
+            redraw[page] = redrawPlayer[page] = open;
             std::lock_guard guard(mutex);
             cache[page].clear();
             ++displayRevision;
             nextWarm[page] = {};
             urgent = true;
         }
-        if (owner && now >= nextWarm[page]) {
+        if (open && now >= nextWarm[page]) {
             request(page);
             request(pip);
             nextWarm[page] = now + 400ms;
         }
     };
     auto chest = ui.GetMenu<RE::ContainerMenu>();
-    warm(container, chest && chest->OnStack() ? chest->containerRef.get_handle() : 0u);
     auto shop = ui.GetMenu<RE::BarterMenu>();
-    warm(barter, shop && shop->OnStack() ? (shop->vendorChestRef ? shop->vendorChestRef : shop->containerRef).get_handle() : 0u);
+    std::array<unsigned,3> transfer{}, trade{};
+    if (chest && chest->OnStack()) {
+        auto source = chest->containerInv.inventoryRef;
+        transfer[0] = (source ? source : chest->containerRef).get_handle();
+    }
+    if (shop && shop->OnStack()) {
+        trade = {shop->vendorChestRef.get_handle(),shop->containerRef.get_handle(),shop->vendorActor.get_handle()};
+    }
+    warm(container,transfer);
+    warm(barter,trade);
     if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
         if (now >= nextWarm[examine]) {
             request(examine);
@@ -361,24 +384,48 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         } else if (i == pip) {
             collect(player,result,static_cast<Page>(i));
         } else {
+            std::array<unsigned,3> seen{};
+            std::size_t used = 0;
             auto otherOwner = [&](RE::ObjectRefHandle handle) {
+                if (!handle || std::find(seen.begin(),seen.end(),handle.get_handle()) != seen.end()) return;
+                seen[used++] = handle.get_handle();
                 if (auto other = handle.get(); other && !other->IsDeleted() && other.get() != &player)
                     collect(*other,result,static_cast<Page>(i));
             };
-            if (i == container) {
-                if (auto menu = ui.GetMenu<RE::ContainerMenu>(); menu && menu->OnStack())
-                    otherOwner(menu->containerRef);
-            } else if (auto menu = ui.GetMenu<RE::BarterMenu>(); menu && menu->OnStack()) {
-                otherOwner(menu->vendorChestRef ? menu->vendorChestRef : menu->containerRef);
+            if (i == container && chest && chest->OnStack()) {
+                const auto source = chest->containerInv.inventoryRef;
+                otherOwner(source ? source : chest->containerRef);
+            } else if (i == barter && shop && shop->OnStack()) {
+                // A merchant's sellable stock can span chest and actor.
+                // Keep same-label conflicts vetoed, never borrow the player's tint.
+                otherOwner(shop->vendorChestRef);
+                otherOwner(shop->containerRef);
+                otherOwner(shop->vendorActor);
             }
         }
         std::lock_guard guard(mutex);
         if (i == quick && revision != hudRevision) continue;
         if (debug.load(std::memory_order_relaxed))
             REX::INFO("Weapon name colors: page {} indexed {} labels",i,result.entries.size());
-        if (cache[i].entries != result.entries) ++displayRevision;
+        if (cache[i].entries != result.entries) {
+            ++displayRevision;
+            if (i == container || i == barter) redraw[i] = true;
+            if (i == pip) {
+                if (transfer[0]) redrawPlayer[container] = true;
+                if (trade != std::array<unsigned,3>{}) redrawPlayer[barter] = true;
+            }
+        }
         cache[i] = std::move(result);
     }
+    // Early row callbacks can predate the first index by several frames.
+    // Rebuild only changed sides, after unlocking (Scaleform calls us back).
+    auto refresh = [](RE::ContainerMenuBase& menu, Page page) {
+        if (menu.menuOpening || menu.suppressed || !menu.OnStack()) return;
+        if (std::exchange(redraw[page],false)) menu.UpdateList(true);
+        if (menu.OnStack() && std::exchange(redrawPlayer[page],false)) menu.UpdateList(false);
+    };
+    if (chest && transfer[0]) refresh(*chest,container);
+    if (shop && !shop->confirmingTrade && trade != std::array<unsigned,3>{}) refresh(*shop,barter);
 }
 } // namespace weaponui
 

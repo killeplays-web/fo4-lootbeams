@@ -28,6 +28,15 @@ int main() {
     const auto paleBlue = [](unsigned) { return Color{.80f, .82f, .90f}; };
     check(resolveColor(common, paleBlue) == rgb(paleBlue(0)));
     check(resolveColor(std::optional<Rating>{}, palette) == unchanged);
+    // Identical display names across owners are independent. Two conflicting
+    // vendor stacks must never pick the first entry or inherit the player color.
+    Index player, vendor;
+    player.add("Vampire's Garand",0xff9ab8);
+    vendor.add("Vampire's Garand",0x00ffff);
+    check(vendor.lookup("(.308) Vampire's Garand") == 0x00ffff);
+    vendor.add("Vampire's Garand",0xab3dff);
+    check(vendor.lookup("Vampire's Garand") == unchanged);
+    check(player.lookup("Vampire's Garand") == 0xff9ab8);
     Index index;
     const std::string star = "\xE2\x98\x85";
     check(index.add(star + " Service Rifle", 0xff8000).state == AddState::inserted);

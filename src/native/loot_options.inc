@@ -116,7 +116,8 @@ float protection(const RE::TESObjectARMO::InstanceData& data) {
     }
     return total;
 }
-std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList* extra) {
+std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList* extra,
+                               const RE::TBO_InstanceData* stackData = nullptr) {
     if (!options.supports(obj)) {
         return {};
     }
@@ -124,7 +125,8 @@ std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList*
         if (!weaponfilter::eligible(*w, extra, false)) {
             return {};
         }
-        auto& d = weaponfilter::instance(*w, extra);
+        const auto& d = stackData ? *static_cast<const RE::TESObjectWEAP::InstanceData*>(stackData)
+                                  : weaponfilter::instance(*w, extra);
         auto s = stats(d);
         const bool modified = &d != &w->weaponData;
         auto base = modified ? stats(w->weaponData) : s;
@@ -134,6 +136,10 @@ std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList*
     }
     if (auto armor = obj->As<RE::TESObjectARMO>()) {
         auto rating = loot::byValue(armor->armorData.value, legendary(extra));
+        if (stackData && rating.tier == Tier::legendary) {
+            auto data = static_cast<const RE::TESObjectARMO::InstanceData*>(stackData);
+            return options.thresholds.promote(rating, protection(armor->armorData), protection(*data));
+        }
         if (extra && rating.tier == Tier::legendary) {
             auto instance = extra->GetByType<RE::ExtraInstanceData>();
             if (instance && instance->base == armor && instance->data) {

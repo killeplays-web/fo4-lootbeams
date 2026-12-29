@@ -72,8 +72,12 @@ inline std::atomic_bool resetsPending{false};
 // IDs of owned actors between native placement and verification.
 inline std::unordered_map<RE::TESFormID,unsigned> unverified;
 #include "midget_burst.inc"
+struct DeathSite {
+    RE::TESFormID actor{}, cell{};
+    RE::NiPoint3 origin{};
+};
 struct PendingDeath {
-    RE::ObjectRefHandle handle;
+    DeathSite site;
     Clock::time_point due;
     Clock::time_point expires;
 };
@@ -87,6 +91,17 @@ struct Launch {
 inline std::unordered_map<std::uint32_t, PendingDeath> pendingDeaths;
 inline std::unordered_set<std::uint32_t> processedDeaths;
 inline std::vector<Launch> launches;
+inline std::unordered_map<std::uint32_t, Clock::time_point> launchAudio;
+inline std::unordered_map<RE::TESFormID,std::string> labels;
+struct Reward {
+    DeathSite site;
+    RE::TESFormID base;
+    RE::BSTSmartPointer<RE::ExtraDataList> extra;
+    unsigned ordinal;
+    bool enchant;
+};
+inline std::deque<Reward> rewards;
+inline Clock::time_point nextReward{};
 inline std::unordered_map<RE::TESFormID, RE::ObjectRefHandle> midgetHandles;
 inline std::unordered_map<RE::TESFormID, std::uint32_t> pitchedVoiceSoundIDs;
 inline constexpr float voiceFrequencyRatio = 1.20f;
@@ -105,6 +120,7 @@ struct Blessing {
     RE::ObjectRefHandle handle;
     Clock::time_point due;
     unsigned calls = 0;
+    Clock::time_point deadline{};
 };
 inline std::vector<Blessing> blessings;
 inline bool catalogReady = false;
@@ -216,7 +232,7 @@ inline const char* spawnBlocker(RE::Actor& actor) {
     if (!actor.movementController) return "missing movement controller";
     if (!process->middleHigh->charController) return "missing character controller";
     if (actor.knockState) return "knocked down";
-    if (actor.inSyncAnim) return "synchronized animation";
+    // Synchronized animation alone does not hide the body. Defer equipment during it.
     if (actor.IsSwimming()) return "swimming";
     if (actor.DoGetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return "sitting or sleeping";
     return nullptr;
@@ -291,6 +307,16 @@ inline bool publishName(RE::Actor& actor, const std::string& label) {
     const auto display = label.empty() ? std::string(namePrefix) : std::string(namePrefix) + " - " + label;
     actor.extraList->SetOverrideName(display.c_str());
     return namedMidget(actor);
+}
+inline void tagMidget(RE::Actor& actor, const std::string& label) {
+    auto id = actor.GetFormID();
+    labels.insert_or_assign(id,label);
+    midgetHandles.insert_or_assign(id,actor.GetHandle());
+    // Per-reference only. Do not edit the NPC template or run the vanilla item generator.
+    if (auto keyword = RE::TESForm::GetFormByID<RE::BGSKeyword>(0x001CF26C)) {
+        if (!actor.HasKeywordHelper(keyword,nullptr)) actor.AddKeyword(keyword);
+    }
+    if (!publishName(actor,label)) REX::WARN("Loot Midget {:08X}: name pending",id);
 }
 inline bool equipMidgetWeapon(RE::Actor& actor, RE::TESObjectWEAP* weapon) {
     if (!weapon || actor.IsDead(false) || actor.IsDeleted() || actor.IsDisabled()) return false;
@@ -639,8 +665,12 @@ inline void tickBlessings() {
             it = blessings.erase(it);
         } else if (!it->calls && requestLegendary(*ref)) {
             ++it->calls;
-            // A queued call can still be running. Check once, never queue it twice.
-            it->due = now + 6s;
+            // A queued call can still be running. Poll until confirmed, never queue it twice.
+            it->due = now + 50ms;
+            it->deadline = now + 6s;
+            ++it;
+        } else if (it->calls && now < it->deadline) {
+            it->due = now + 50ms;
             ++it;
         } else {
             REX::WARN("Loot Midget: legendary effect unconfirmed on {:08X}; accepted calls {}",
@@ -683,87 +713,76 @@ inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::
     }
     return nullptr;
 }
-inline bool dropStack(RE::Actor& actor, RE::TESBoundObject* base, std::uint32_t count,
-                      RE::ExtraDataList* extra, unsigned ordinal,
-                     RE::ObjectRefHandle* dropped = nullptr) {
-    if (!base || !actor.inventoryList || !count || count > 30000) return false;
-    if (!extra) extra = new RE::ExtraDataList();
-    extra->SetCount(static_cast<std::int16_t>(count));
-    const auto expectedMods = deathdrop::attachments(extra);
-    const auto beforeAdd = actor.GetInventoryObjectCount(base);
-    actor.inventoryList->AddItem2(base, count, extra);
-    const auto afterAdd = actor.GetInventoryObjectCount(base);
-    if (afterAdd < beforeAdd || afterAdd - beforeAdd != count) {
-        REX::WARN("Loot Midget item add uncertain for {:08X}; leaving inventory untouched", base->GetFormID());
-        return false;
-    }
-    std::uint32_t stackIndex = std::numeric_limits<std::uint32_t>::max();
-    RE::TBO_InstanceData* instanceData = nullptr;
-    {
-        auto list = actor.inventoryList;
-        RE::BSAutoReadLock lock(list->rwLock);
-        for (auto& item : list->data) {
-            if (item.object != base) continue;
-            std::uint32_t index = 0;
-            for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
-                if (stack->extra.get() == extra && stack->GetCount() >= count) {
-                    stackIndex = index;
-                    instanceData = item.GetInstanceData(index);
-                    break;
-                }
-            }
-            if (stackIndex != std::numeric_limits<std::uint32_t>::max()) break;
-        }
-    }
-    if (stackIndex == std::numeric_limits<std::uint32_t>::max()) {
-        REX::WARN("Loot Midget cannot identify newly added stack {:08X}; leaving it on the corpse", base->GetFormID());
-        return false;
-    }
-    RE::BGSObjectInstance instance(base, instanceData);
-    RE::BSTSmallArray<std::uint32_t, 4> stackData;
-    stackData.push_back(stackIndex);
-    auto location = actor.GetPosition();
-    const float angle = static_cast<float>(ordinal) * 2.39996323f;
-    const float radius = 18.f + 13.f * static_cast<float>(ordinal % 4);
-    location.x += radius * std::cos(angle);
-    location.y += radius * std::sin(angle);
-    location.z += 48.f + 7.f * static_cast<float>(ordinal % 3);
-    RE::NiPoint3 rotation{};
-    auto result = actor.DropObject(instance, &stackData, static_cast<std::int32_t>(count), &location, &rotation);
-    const auto afterDrop = actor.GetInventoryObjectCount(base);
-    if (!result || beforeAdd + count < afterDrop || beforeAdd + count - afterDrop != count) {
-        REX::WARN("Loot Midget Actor::DropObject uncertain for {:08X}; no replacement will be spawned",
-                  base->GetFormID());
-        return false;
-    }
-    auto world = result.get();
-    if (!world || world->GetObjectReference() != base) {
-        REX::WARN("Loot Midget dropped reference check failed for {:08X}", base->GetFormID());
-        return false;
-    }
-    if (deathdrop::attachments(world->extraList.get()) != expectedMods) {
-        REX::WARN("Loot Midget OMOD preservation unconfirmed for {:08X}; refusing to mark it verified",
-                  base->GetFormID());
-        return false;
-    }
-    if (dropped) *dropped = result;
-    if (launches.size() < 64) {
-        const auto now = Clock::now();
-        launches.push_back({result, .34f * std::cos(angle), .34f * std::sin(angle), now + 60ms, now + 1800ms});
-    }
-    return true;
+inline void schedule(const DeathSite& site, RE::TESBoundObject* item, unsigned quantity,
+                     RE::ExtraDataList* extra, unsigned ordinal, bool enchant = false) {
+    RE::BSTSmartPointer<RE::ExtraDataList> owned{extra ? extra : new RE::ExtraDataList()};
+    owned->SetCount(static_cast<std::int16_t>(quantity));
+    rewards.push_back({site,item->GetFormID(),std::move(owned),ordinal,enchant});
 }
-inline bool dropMidgetPack(RE::Actor& actor) {
+// Generated rewards are new world references. Never touch corpse stacks or retry
+// an ambiguous engine creation. A ragdoll can disappear without taking the pack.
+inline void emitReward(Clock::time_point now) {
+    if (rewards.empty() || now < nextReward || !launches.empty()) return;
+    auto data = RE::TESDataHandler::GetSingleton();
+    if (!data) return;
+    // LegendaryItemQuestScript is a shared quest. Allow only one in-flight roll.
+    // A detached cell must not block new rewards in other encounters.
+    RE::TESObjectCELL* cell = nullptr;
+    auto it = std::find_if(rewards.begin(),rewards.end(),[&](const Reward& r){
+        if (r.enchant && !blessings.empty()) return false;
+        cell = RE::TESForm::GetFormByID<RE::TESObjectCELL>(r.site.cell);
+        return cell && cell->IsAttached();
+    });
+    if (it == rewards.end()) return;
+    Reward reward = std::move(*it);
+    rewards.erase(it);
+    nextReward = now + 240ms;
+    auto base = RE::TESForm::GetFormByID(reward.base);
+    RE::TESBoundObject* item = nullptr;
+    if (base) {
+        item = base->As<RE::TESObjectWEAP>();
+        if (!item) item = base->As<RE::TESObjectARMO>();
+        if (!item) item = base->As<RE::TESAmmo>();
+    }
+    if (!item) return;
+    const float angle = float(reward.ordinal) * 2.39996323f;
+    RE::NEW_REFR_DATA request{};
+    request.object = item;
+    request.extra = reward.extra;
+    request.interior = cell->IsInterior() ? cell : nullptr;
+    request.world = cell->IsInterior() ? nullptr : cell->worldSpace;
+    request.location = reward.site.origin;
+    request.location.x += 10.f * std::cos(angle);
+    request.location.y += 10.f * std::sin(angle);
+    request.location.z += 52.f;
+    request.direction = {0.f,0.f,angle};
+    request.clearStillLoadingFlag = true;
+    const auto mods = deathdrop::attachments(reward.extra.get());
+    auto handle = data->CreateReferenceAtLocation(request);
+    auto ref = handle.get();
+    if (!ref || ref->GetObjectReference() != item) {
+        REX::WARN("Loot Midget {:08X}: reward {:08X} not verified, no duplicate",reward.site.actor,reward.base);
+        return;
+    }
+    if (deathdrop::attachments(ref->extraList.get()) != mods)
+        REX::WARN("Loot Midget {:08X}: reward {:08X} parts changed",reward.site.actor,ref->GetFormID());
+    deathdrop::droppedHandles.push_back(handle);
+    launchAudio[handle.get_handle()] = now + 5s;
+    if (reward.enchant) blessings.push_back({handle,now});
+    launches.push_back({handle,.24f*std::cos(angle),.24f*std::sin(angle),now+35ms,now+1800ms});
+}
+inline bool dropMidgetPack(const DeathSite& site) {
     buildCatalog();
     refreshLegendaryMods();
     if (rangedWeapons.empty()) {
-        REX::WARN("Loot Midget {:08X}: weapon catalog is empty; nothing generated", actor.GetFormID());
+        REX::WARN("Loot Midget {:08X}: weapon catalog is empty; nothing generated", site.actor);
         return false;
     }
     unsigned ordinal = 0;
     std::unordered_set<RE::TESFormID> used;
     // Avoid even a random reward matching a weapon still on the corpse.
-    if (auto list = actor.inventoryList) {
+    if (auto actor = RE::TESForm::GetFormByID<RE::Actor>(site.actor); actor && actor->inventoryList) {
+        auto list = actor->inventoryList;
         RE::BSAutoReadLock lock(list->rwLock);
         for (auto& item : list->data) {
             if (item.object && item.object->IsWeapon()) used.insert(item.object->GetFormID());
@@ -775,7 +794,7 @@ inline bool dropMidgetPack(RE::Actor& actor) {
         for (unsigned i = 0; i < counts[tier]; ++i) {
             auto item = pickDrop(tier, used);
             if (!item) {
-                REX::WARN("Loot Midget {:08X}: no item left for tier {}", actor.GetFormID(), tier);
+                REX::WARN("Loot Midget {:08X}: no item left for tier {}", site.actor, tier);
                 continue;
             }
             used.insert(item->GetFormID());
@@ -790,13 +809,10 @@ inline bool dropMidgetPack(RE::Actor& actor) {
             if (auto weapon = item->As<RE::TESObjectWEAP>(); weapon && weapon->IsRangedWeapon()) {
                 ammo = weaponfilter::instance(*weapon, extra).ammo;
             }
-            RE::ObjectRefHandle world;
-            if (!dropStack(actor, item, 1, extra, ordinal++, &world)) continue;
+            schedule(site,item,1,extra,ordinal++,tier == 0);
             if (ammo && std::find(gunAmmo.begin(), gunAmmo.end(), ammo) == gunAmmo.end()) {
                 gunAmmo.push_back(ammo);
             }
-            // Attach the legendary effect after the toss has finished.
-            if (tier == 0) blessings.push_back({world, Clock::now() + 2s});
         }
     }
     // Match ammunition to the dropped guns where possible.
@@ -809,18 +825,21 @@ inline bool dropMidgetPack(RE::Actor& actor) {
         auto ammo = gunAmmo[i % gunAmmo.size()];
         const auto range = lootbeams::midget::ammoRange(ammo->value);
         const auto quantity = std::uniform_int_distribution<unsigned>(range.low, range.high)(randomEngine);
-        dropStack(actor, ammo, quantity, nullptr, ordinal++);
+        schedule(site,ammo,quantity,nullptr,ordinal++);
     }
-    REX::INFO("Loot Midget {:08X}: {} tiered items and ammo dropped or attempted", actor.GetFormID(), used.size() - originalCount);
+    REX::INFO("Loot Midget {:08X}: {} tiered items selected plus ammo", site.actor, used.size() - originalCount);
     return true;
 }
-inline void queueDeath(RE::ObjectRefHandle handle) {
-    const auto key = handle.get_handle();
-    if (!key || processedDeaths.contains(key) || pendingDeaths.contains(key) || pendingDeaths.size() >= 128) {
-        return;
-    }
-    auto now = Clock::now();
-    pendingDeaths.emplace(key, PendingDeath{handle, now + 750ms, now + 10s});
+inline void queueSite(DeathSite site) {
+    if (!site.actor || !site.cell || processedDeaths.contains(site.actor) ||
+        !std::isfinite(site.origin.x) || !std::isfinite(site.origin.y) || !std::isfinite(site.origin.z)) return;
+    const auto now = Clock::now();
+    if (pendingDeaths.try_emplace(site.actor,PendingDeath{site,now,now+30s}).second)
+        REX::INFO("Loot Midget {:08X}: captured kill at ({:.1f},{:.1f},{:.1f})",site.actor,
+                  site.origin.x,site.origin.y,site.origin.z);
+}
+inline void queueDeath(RE::Actor& actor) {
+    if (auto cell = actor.GetParentCell()) queueSite({actor.GetFormID(),cell->GetFormID(),actor.GetPosition()});
 }
 // Keeps voice pitch and tracking for midgets already in a loaded save.
 inline void registerMidgets() {
@@ -1077,6 +1096,10 @@ inline void clear() {
     pendingDeaths.clear();
     processedDeaths.clear();
     launches.clear();
+    rewards.clear();
+    labels.clear();
+    launchAudio.clear();
+    nextReward = {};
     blessings.clear();
     midgetHandles.clear();
     pitchedVoiceSoundIDs.clear();
@@ -1148,19 +1171,17 @@ inline void tick() {
             ++it;
             continue;
         }
-        auto ref = it->second.handle.get();
-        auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-        if (!actor || !actor->IsDead(false) || actor->IsDeleted() || actor->IsDisabled() ||
-            !actor->GetParentCell() || !actor->inventoryList) {
+        auto site = it->second.site;
+        auto cell = RE::TESForm::GetFormByID<RE::TESObjectCELL>(site.cell);
+        if (!cell || !cell->IsAttached()) {
             ++it;
             continue;
         }
         const auto key = it->first;
         it = pendingDeaths.erase(it);
         if (!processedDeaths.insert(key).second) continue;
-        dropMidgetPack(*actor);
+        dropMidgetPack(site);
     }
-    tickBlessings();
 }
 inline void tickVoicePitch() {
     if (!session || !enabled || midgetHandles.empty()) return;
@@ -1169,7 +1190,13 @@ inline void tickVoicePitch() {
         const auto formID = it->first;
         auto ref = it->second.get();
         auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-        if (!actor || actor->IsDeleted() || actor->IsDisabled() || !namedMidget(*actor)) {
+        if (actor && actor->GetFormID() == formID && !actor->IsDeleted() && !actor->IsDisabled()) {
+            if (actor->IsDead(false)) queueDeath(*actor);
+            else if (auto label = labels.find(formID); label != labels.end() && !namedMidget(*actor))
+                publishName(*actor,label->second);
+        }
+        if (!actor || actor->GetFormID() != formID || actor->IsDeleted() || actor->IsDisabled() ||
+            actor->IsDead(false) || !namedMidget(*actor)) {
             pitchedVoiceSoundIDs.erase(formID);
             it = midgetHandles.erase(it);
             continue;
@@ -1205,9 +1232,44 @@ inline void tickVoicePitch() {
         ++it;
     }
 }
+// Use vanilla descriptors, with a world output model on the individual
+// handle so even UI-oriented pickup sounds attenuate at the launch point.
+inline void playLaunch(RE::TESObjectREFR& ref) {
+    auto object = ref.GetObjectReference();
+    auto audio = RE::BSAudioManager::GetSingleton();
+    if (!audio || !object) return;
+    auto rating = ::classify(object,ref.extraList.get());
+    const bool fanfare = ::legendary(ref.extraList.get()) || (rating && legendaryTier(rating->tier));
+    RE::BGSSoundDescriptorForm* sound = nullptr;
+    RE::TESFormID fallback = 0x34921; // ITMGenericUpX
+    if (auto gun = object->As<RE::TESObjectWEAP>()) {
+        sound = gun->pickupSound;
+        fallback = 0x34924;
+    } else if (auto armor = object->As<RE::TESObjectARMO>()) {
+        sound = armor->pickupSound;
+        fallback = 0x3491E;
+    } else if (auto ammo = object->As<RE::TESAmmo>()) {
+        sound = ammo->pickupSound;
+        fallback = 0x347DF;
+    }
+    if (fanfare) sound = RE::TESForm::GetFormByID<RE::BGSSoundDescriptorForm>(0x1CF633); // FXExplosionLunchboxFanfare
+    if (!sound) sound = RE::TESForm::GetFormByID<RE::BGSSoundDescriptorForm>(fallback);
+    auto model = RE::TESForm::GetFormByID<RE::BGSSoundOutput>(0xABEF3); // SOMMono03000
+    RE::BSSoundHandle voice{};
+    if (!sound || !model || !audio->GetSoundHandle(voice,sound,0.f,0) || !voice.IsValid()) return;
+    voice.SetOutputModel(model);
+    if (!voice.SetPosition(ref.GetPosition()) || !voice.Play()) {
+        REX::WARN("Loot Midget spatial sound failed for {:08X}",ref.GetFormID());
+    } else if (debug) {
+        REX::INFO("Loot Midget sound {:08X} at {:08X}",sound->GetFormID(),ref.GetFormID());
+    }
+}
 inline void tickLaunches() {
-    if (!session || launches.empty()) return;
+    if (!session) return;
     const auto now = Clock::now();
+    std::erase_if(launchAudio,[now](const auto& e){return now >= e.second;});
+    emitReward(now);
+    tickBlessings();
     unsigned budget = 8;
     for (auto it = launches.begin(); it != launches.end();) {
         if (now >= it->expires) {
@@ -1223,13 +1285,21 @@ inline void tickLaunches() {
             it = launches.erase(it);
             continue;
         }
+        // Allow the game's quest to attach the effect before choosing the cue.
+        if (!blessings.empty() && blessings.front().handle.get_handle() == it->handle.get_handle() &&
+            now + 1300ms < it->expires) {
+            ++it;
+            continue;
+        }
         --budget;
-        auto result = deathdrop::nativeLaunch(*ref, it->x, it->y, force, spin);
+        auto result = deathdrop::nativeLaunch(*ref, it->x, it->y, force, spin, true);
         if (result == deathdrop::LaunchResult::retry) {
             it->due = now + 50ms;
             ++it;
             continue;
         }
+        playLaunch(*ref);
+        nextReward = now + 210ms;
         REX::INFO("Loot Midget launch {:08X}: {} ({})", it->handle.get_handle(),
                   result == deathdrop::LaunchResult::applied       ? "applied"
                   : result == deathdrop::LaunchResult::unconfirmed ? "unconfirmed"
@@ -1244,18 +1314,20 @@ class DeathSink final : public RE::BSTEventSink<RE::TESDeathEvent> {
     RE::BSEventNotifyControl ProcessEvent(const RE::TESDeathEvent& event,
                                           RE::BSTEventSource<RE::TESDeathEvent>*) override {
         if (!session || !event.dead || !event.actorDying) return RE::BSEventNotifyControl::kContinue;
+        auto cell = event.actorDying->GetParentCell();
+        if (!cell) return RE::BSEventNotifyControl::kContinue;
+        const DeathSite site{event.actorDying->GetFormID(),cell->GetFormID(),event.actorDying->GetPosition()};
         auto handle = event.actorDying->GetHandle();
         if (!handle) return RE::BSEventNotifyControl::kContinue;
         const auto e = epoch.load();
         if (auto tasks = F4SE::GetTaskInterface()) {
-            tasks->AddTask([handle, e]() mutable {
+            tasks->AddTask([handle, e, site]() mutable {
                 if (!session || epoch.load() != e) return;
                 auto ref = handle.get();
                 auto actor = ref ? ref->As<RE::Actor>() : nullptr;
-                if (actor && namedMidget(*actor)) {
-                    std::lock_guard lock(openedMutex);
-                    if (!unverified.contains(actor->GetFormID())) queueDeath(handle);
-                }
+                const auto known = midgetHandles.find(site.actor);
+                if ((known != midgetHandles.end() && known->second.get_handle() == handle.get_handle()) ||
+                    (actor && actor->GetFormID() == site.actor && namedMidget(*actor))) queueSite(site);
             });
         }
         return RE::BSEventNotifyControl::kContinue;

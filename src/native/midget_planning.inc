@@ -220,7 +220,7 @@ inline std::optional<Spot> probe(RE::PlayerCharacter& player, RE::TESObjectREFR&
 
 inline void discard(RE::Actor& actor, RE::TESFormID id, const char* reason) {
     // Only a newly created dynamic reference with the exact recorded ID.
-    if (id < 0xFF000000 || actor.GetFormID() != id || actor.IsDeleted() ||
+    if (id < 0xFF000000 || actor.GetFormID() != id || actor.IsDeleted() || actor.IsDead(false) ||
         &actor == RE::PlayerCharacter::GetSingleton()) return;
     REX::WARN("Loot Midget {:08X}: removing failed encounter ({})", id, reason);
     midgetHandles.erase(id);
@@ -285,6 +285,8 @@ inline bool release(RE::PlayerCharacter& player, RE::TESObjectREFR& box, const P
         unverified[id] = target;
         ledger.placed(plan.id,id);
     }
+    // Publish identity before the first frame, even during synchronized animations.
+    tagMidget(*actor,plan.base.label);
     spawns.push_back({handle,id,target,spot,plan.base.label,0.f,1.f,{},plan.weapon});
     REX::INFO("Loot Midget {:08X}: released from {:08X}, size {}%, base {:08X}", id,plan.id,target,
               plan.base.npc->GetFormID());
@@ -313,11 +315,12 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
         if (!actor || actor == &player || actor->GetFormID() != it->id || actor->IsDeleted()) {
             // Do not act on a recycled handle.
             failure = "reference lost";
+        } else if (actor->IsDead(false)) {
+            // A fast kill completes the roll. No AI setup, resurrection, deletion or retry.
+            queueDeath(*actor);
         } else if (!enabled || !sharesSpace(*actor,player) ||
                    encounter::range(point(actor->GetPosition()),point(player.GetPosition())) > encounter::prepareRange) {
             failure = "encounter cancelled";
-        } else if (actor->IsDead(false)) {
-            failure = "died before initialization";
         } else if (actor->currentProcess && RE::PowerArmor::ActorInPowerArmor(*actor)) {
             failure = "power armor";
         } else if (auto blocker = spawnBlocker(*actor)) {
@@ -361,7 +364,7 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
                 failure = reason;
             } else if (!publishName(*actor,it->label)) failure = "name rejected";
             else {
-                finish(*actor,player,it->weapon);
+                finish(*actor,player,actor->inSyncAnim ? nullptr : it->weapon);
                 burst::start(*actor,player);
             }
         }
