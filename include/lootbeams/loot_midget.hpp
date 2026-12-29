@@ -1,9 +1,44 @@
 #pragma once
 #include <array>
+#include <unordered_map>
+#include <unordered_set>
 #include <cstdint>
 #include <string>
 #include <string_view>
 namespace lootbeams::midget {
+// A one-off vendor or scripted quest list is not proof of common loot.
+// Count distinct lists, never multiple levels of the same list.
+struct Distribution {
+    std::unordered_map<std::uint32_t,std::uint32_t> first;
+    std::unordered_set<std::uint32_t> ordinary;
+    void observe(std::uint32_t item, std::uint32_t list, bool injected) {
+        if (!item || !list) return;
+        if (injected || first.try_emplace(item,list).first->second != list) ordinary.insert(item);
+    }
+};
+inline bool restrictedLabel(std::string_view text) {
+    std::string normalized;
+    normalized.reserve(text.size());
+    for (char c : text) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) normalized.push_back(c);
+    }
+    for (auto marker : {"x02","blackdevil","unique","quest","reward","mechanist","nolegendary",
+                        "legendaryitem","legendaryweapon","legendaryarmor","haslegendary","artifact",
+                        "prototype","debug","testitem","donotuse","donotplace","cutcontent",
+                        "companiononly","bossloot","namedweapon","namedarmor","trophyitem"})
+        if (normalized.find(marker) != std::string::npos) return true;
+    return false;
+}
+// Standard, repeatable Fallout4.esm pieces only. Special variants can share
+// their models, localized names and ArmorTypePower keyword with common gear.
+constexpr bool standardPowerPiece(std::uint32_t id) {
+    if (id >= 0x140C4C && id <= 0x140C57) return true; // T-51, Raider
+    if (id >= 0x154ABD && id <= 0x154AC8) return true; // T-45, X-01
+    for (auto piece : {0x140C3Du,0x140C3Fu,0x140C42u,0x140C45u,0x140C49u,0x140C4Au})
+        if (id == piece) return true; // T-60
+    return false;
+}
 inline constexpr std::array<unsigned, 3> dropCounts{2, 3, 3};  // legendary, epic, rare
 // Per mod slot: chance of a random mod, and how many candidates compete (best value wins).
 struct ModOdds {

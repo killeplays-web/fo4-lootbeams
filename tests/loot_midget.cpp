@@ -3,6 +3,21 @@
 using namespace lootbeams::midget;
 void check(bool ok) { if (!ok) std::abort(); }
 int main() {
+    static_assert(standardPowerPiece(0x154AC8) && standardPowerPiece(0x140C42));
+    static_assert(!standardPowerPiece(0x249854) && !standardPowerPiece(0x24A401));
+    static_assert(!standardPowerPiece(0xFE001801) && !standardPowerPiece(0x3E577));
+    for (auto name : {"X-02 Helmet", "ccBGSFO4115-X02.esl", "Armor_Power_X_02_Left",
+                      "Black Devil", "UniqueRifle", "LL_QuestReward", "HasLegendary_Armor_Luck"})
+        check(restrictedLabel(name));
+    check(!restrictedLabel("Armor_Power_X01_Helm"));
+    check(!restrictedLabel("Service Rifle"));
+    Distribution pool;
+    pool.observe(100,5,false);
+    pool.observe(100,5,false);
+    check(!pool.ordinary.contains(100));
+    pool.observe(100,6,false);
+    pool.observe(101,7,true);
+    check(pool.ordinary.contains(100) && pool.ordinary.contains(101));
     check(difficultyMultipliers(0).health == 0.75f && difficultyMultipliers(0).damage == 0.75f);
     check(difficultyMultipliers(1).health == 0.90f && difficultyMultipliers(1).damage == 0.85f);
     check(difficultyMultipliers(2).health == 1.00f && difficultyMultipliers(2).damage == 1.00f);

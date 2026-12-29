@@ -26,6 +26,12 @@ Enable **Loot Midgets** in MCM on a test save. The switch is off by default. Dre
 - Generated rewards eject from the kill position roughly a quarter-second apart. Each plays its own pickup sound there, with the lunchbox fanfare replacing it for a confirmed Legendary, Seraph or Pearlescent item. This launch audio is independent of the normal enemy drop sound setting. Drop Force and Spin still control the motion. Complex physics bodies can stay on the ground.
 - Let the sequence finish before saving and reloading. Outstanding world spawns and effect requests are session-local.
 
+## Reward eligibility
+
+Ordinary bases must appear in two different eligible leveled lists, be injected into a list by script, or be specified in `sAdditionalBases`. Repeated entries in a single list count once. The exclusion list, playability checks, unique and quest markers, and pre-enchantment checks still apply. The same catalog supplies random midget weapons.
+
+Only standard Raider, T-45, T-51, T-60 and X-01 pieces qualify as power armor. X-02 and Black Devil are explicitly excluded. These checks control generated gear and do not delete existing items or edit NPC templates.
+
 ## Validation
 
 Follow the [gameplay checks](test-plan.md) on a separate save. Use a fresh container for each test.

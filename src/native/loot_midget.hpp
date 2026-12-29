@@ -1,5 +1,6 @@
 #pragma once
 #include <RE/Fallout.h>
+#include <RE/T/TESFile.h>
 #include <RE/A/ActorEquipManager.h>
 #include <RE/B/BGSObjectInstance.h>
 #include <RE/I/ITEM_REMOVE_REASON.h>
@@ -383,25 +384,28 @@ inline auto counts = lootbeams::midget::dropCounts;
 inline unsigned ammoCount = 2, armorChance = 0, force = 8, spin = 6;
 inline LootOptions::Forms additionalBases, excludedBases;
 inline bool restricted(const char* text) {
-    if (!text || !*text) return false;
-    const auto label = settings::lower(text);
-    for (auto marker : {"unique","quest","reward","mechanist","nolegendary","legendaryitem",
-                        "legendaryweapon","legendaryarmor","artifact","prototype","debug","testitem"})
-        if (label.find(marker) != std::string::npos) return true;
-    return false;
+    return text && *text && midget::restrictedLabel(text);
 }
 template<class T>
 bool ordinary(T& item, const LootOptions::Forms& pool) {
     auto id = item.GetFormID();
     if (!pool.contains(id) || options.blocked.contains(id) || excludedBases.contains(id) ||
-        item.IsDeleted() || item.IsCreated() || restricted(item.GetFullName()) ||
-        restricted(item.GetFormEditorID())) return false;
+        item.IsDeleted() || item.IsCreated() || !item.GetPlayable(nullptr) || item.GetBaseEnchanting() ||
+        restricted(item.GetFullName()) || restricted(item.GetFormEditorID())) return false;
+    // Use the source file, not the final override plugin. This also catches
+    // localized X-02 records when the game did not retain their editor ID.
+    if (auto file = item.GetFile(0); file && midget::restrictedLabel(file->GetFilename())) return false;
     if constexpr (requires { item.GetModel(); }) {
         if (restricted(item.GetModel())) return false;
     }
     bool reject = false;
     item.ForEachKeyword([&](RE::BGSKeyword* keyword) {
-        if (keyword && restricted(keyword->formEditorID.c_str())) reject = true;
+        if (!keyword) return RE::BSContainer::ForEachResult::kContinue;
+        if (restricted(keyword->formEditorID.c_str())) reject = true;
+        if constexpr (std::is_same_v<T,RE::TESObjectARMO>) {
+            if ((keyword->GetFormID() == 0x0004D8A1 || keyword->formEditorID == "ArmorTypePower") &&
+                !midget::standardPowerPiece(id)) reject = true;
+        }
         return RE::BSContainer::ForEachResult::kContinue;
     });
     return !reject;
@@ -421,18 +425,22 @@ inline void buildCatalog() {
     rareArmor.clear();
     // Require distribution evidence. Include script injections and plugin
     // overrides, never fall back to enumerating every playable quest item.
-    auto pool = additionalBases;
+    midget::Distribution distribution;
+    auto& pool = distribution.ordinary;
+    pool = additionalBases;
     for (auto* list : data->GetFormArray<RE::TESLevItem>()) {
         if (!list || list->IsDeleted() || restricted(list->GetFormEditorID())) continue;
-        auto add = [&](const RE::LEVELED_OBJECT* entry) {
-            if (entry && entry->form) pool.insert(entry->form->GetFormID());
+        auto add = [&](const RE::LEVELED_OBJECT* entry, bool injected) {
+            if (!entry || !entry->form) return;
+            if (!entry->form->As<RE::TESObjectWEAP>() && !entry->form->As<RE::TESObjectARMO>()) return;
+            distribution.observe(entry->form->GetFormID(),list->GetFormID(),injected);
         };
         if (list->leveledLists)
             for (unsigned j=0; j<static_cast<std::uint8_t>(list->baseListCount); ++j)
-                add(&list->leveledLists[j]);
+                add(&list->leveledLists[j],false);
         if (list->scriptAddedLists)
             for (unsigned j=0; j<static_cast<std::uint8_t>(list->scriptListCount); ++j)
-                add(list->scriptAddedLists[j]);
+                add(list->scriptAddedLists[j],true);
     }
     for (auto* weapon : data->GetFormArray<RE::TESObjectWEAP>()) {
         if (!weapon || weapon->weaponTemplate || !ordinary(*weapon, pool) || weapon->IsBoundWeapon() || weapon->IsEmbeddedWeapon() ||
