@@ -11,6 +11,24 @@ int main() {
         check(restrictedLabel(name));
     check(!restrictedLabel("Armor_Power_X01_Helm"));
     check(!restrictedLabel("Service Rifle"));
+    for (auto file : {"ccBGSFO4046-TesCan.esl","ccSBJFO4003-Grenade.esl","ccBGSFO4115-X02.esl",
+                      "CCOTMFO4001-Remnants.esl","KinggathCreations_FEV.esm"}) {
+        check(!sourceAllowsGear(file,0xF99,true));
+        check(!sourceAllowsGear(file,0x800,false));
+    }
+    for (auto form : {0xFD11Bu,0xFA2FBu,0x171B2Bu,0xDC8E7u,0x183FCDu,0xFF995u,0xE942Bu})
+        check(!sourceAllowsGear("Fallout4.esm",form,true));
+    check(sourceAllowsGear("Fallout4.esm",0x4F46A,true));
+    check(sourceAllowsGear("M1Garand.esp",0xF99,true));
+    check(!sourceAllowsGear("M1Garand.esp",0xB75E,false));
+    check(!sourceAllowsGear("M1Garand.esp",0x638B,true));
+    check(!sourceAllowsGear("M1Garand.esp",0x6B41,true));
+    check(sourceAllowsGear("F4NVServiceRifleRedux.esp",0x176F,true));
+    check(!sourceAllowsGear("F4NVServiceRifleRedux.esp",0x97A5,true));
+    check(!sourceAllowsGear("F4NVServiceRifleRedux.esp",0xA878,true));
+    check(sourceAllowsGear("CWHuntingShotgun.esp",0xF12,true));
+    check(!sourceAllowsGear("DLCCoast.esm",0x4D39B,true));
+    check(sourceAllowsGear("DLCCoast.esm",0x2C8B0,true));
     Distribution pool;
     pool.observe(100,5,false);
     pool.observe(100,5,false);

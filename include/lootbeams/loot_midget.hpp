@@ -26,9 +26,47 @@ inline bool restrictedLabel(std::string_view text) {
     for (auto marker : {"x02","blackdevil","unique","quest","reward","mechanist","nolegendary",
                         "legendaryitem","legendaryweapon","legendaryarmor","haslegendary","artifact",
                         "prototype","debug","testitem","donotuse","donotplace","cutcontent",
-                        "companiononly","bossloot","namedweapon","namedarmor","trophyitem"})
+                        "companiononly","bossloot","namedweapon","namedarmor","trophyitem",
+                        "silvershroud","grognak","kellogg","maxsoncoat","weddingring","nukagirl",
+                        "weapononback","weaponsontheback","nonplayable","devgun","secretweapon","alienblaster","broadsider","cryolator",
+                        "junkjet","shishkebab","deliverer","teslacannon","heavyincinerator",
+                        "ccdmifo4","ccbgsfo4","ccsbjfo4","ccfsvfo4","ccotmfo4","bgsfo4047"})
         if (normalized.find(marker) != std::string::npos) return true;
     return false;
+}
+// Source file, not winning override. Local IDs keep these rules independent
+// of load order. CC gear, including repeatable CC variants, stays out of rolls.
+inline bool sourceAllowsGear(std::string_view file, std::uint32_t id, bool weapon) {
+    std::string src(file);
+    for (char& c : src) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
+    if (src.empty() || (src.starts_with("cc") && src.find("fo4") != src.npos) ||
+        src.starts_with("kinggathcreations_") || src == "llamacompanionheatherv2.esp" ||
+        src == "companionivy.esm" || src == "settlementvisitors2.esm") return false;
+    if (!weapon) return src != "m1garand.esp" && src != "f4nvservicerifleredux.esp";
+    if (src == "fallout4.esm") {
+        // Ordinary weapon bases only. Dedicated LL variants can make a
+        // one-off weapon like the Broadsider pass a list frequency test.
+        constexpr std::uint32_t bases[]{
+            0x185D25,0x16498F,0x1633CC,0x15B043,0x14D09E,0x14831C,0x14831B,0x14831A,
+            0x147BE4,0x143AB5,0x142FAB,0x11B336,0x100AE9,0x0FF964,0x0FE268,0x0E7AB9,
+            0x0E27BC,0x0D8576,0x0D83BF,0x0FDC81,0x0FDC7D,0x0FC9C3,0x0FA3E8,0x0FA2F6,
+            0x0E5881,0x0DF42E,0x0DDB7C,0x0D1EB0,0x0CE97D,0x0BD56F,0x09983B,0x05C250,
+            0x05524B,0x092217,0x0913CA,0x08E736,0x08C14D,0x04F46A,0x03F6F8,0x01DACF,
+            0x004822,0x00463F,0x01F669,0x024F55,0x033FE0};
+        for (auto base : bases) if (base == id) return true;
+        return false;
+    }
+    if (src == "dlcrobot.esm") return id == 0x20F8 || id == 0x8B8E;
+    if (src == "dlccoast.esm") return id == 0x4B5F4 || id == 0x2C8B0 || id == 0x25FC4 ||
+                                      id == 0x10B81 || id == 0x9582;
+    if (src == "dlcnukaworld.esm") return id == 0x415B3 || id == 0x33B60 || id == 0x1AABC ||
+                                          id == 0x52215 || id == 0x46A29 || id == 0x396A7;
+    if (src.starts_with("dlcworkshop")) return false;
+    if (src == "f4nvservicerifleredux.esp") return id == 0x176F || id == 0x1857 || id == 0x185D;
+    if (src == "m1garand.esp") return id == 0xF99 || id == 0x1745;
+    if (src == "csepdetour.esp" || src == "nukaworldstory.esp" || src == "slugwashsewer.esp" ||
+        src == "critters.esp" || src == "ilbtest.esp") return false;
+    return true;
 }
 // Standard, repeatable Fallout4.esm pieces only. Special variants can share
 // their models, localized names and ArmorTypePower keyword with common gear.

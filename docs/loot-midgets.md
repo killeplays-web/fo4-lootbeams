@@ -32,6 +32,8 @@ Ordinary bases must appear in two different eligible leveled lists, be injected 
 
 Only standard Raider, T-45, T-51, T-60 and X-01 pieces qualify as power armor. X-02 and Black Devil are explicitly excluded. These checks control generated gear and do not delete existing items or edit NPC templates.
 
+Creation Club equipment bases are excluded by source file, including reusable ones. Fallout 4 and official DLC weapons use a list of ordinary base forms. The Service Rifle Redux and M1 Garand pools exclude named variants. Other mod-added weapons still go through the distribution and metadata checks. Unknown mods can have unmarked unique items. Use `sExcludedBases` for those. This filter applies to new bases, not the list of compatible legendary effects.
+
 ## Validation
 
 Follow the [gameplay checks](test-plan.md) on a separate save. Use a fresh container for each test.

@@ -394,7 +394,10 @@ bool ordinary(T& item, const LootOptions::Forms& pool) {
         restricted(item.GetFullName()) || restricted(item.GetFormEditorID())) return false;
     // Use the source file, not the final override plugin. This also catches
     // localized X-02 records when the game did not retain their editor ID.
-    if (auto file = item.GetFile(0); file && midget::restrictedLabel(file->GetFilename())) return false;
+    auto file = item.GetFile(0);
+    const auto local = id & ((id >> 24) == 0xFE ? 0xFFFu : 0xFFFFFFu);
+    if (!file || midget::restrictedLabel(file->GetFilename()) ||
+        !midget::sourceAllowsGear(file->GetFilename(),local,std::is_same_v<T,RE::TESObjectWEAP>)) return false;
     if constexpr (requires { item.GetModel(); }) {
         if (restricted(item.GetModel())) return false;
     }
