@@ -223,6 +223,7 @@ inline void discard(RE::Actor& actor, RE::TESFormID id, const char* reason) {
     if (id < 0xFF000000 || actor.GetFormID() != id || actor.IsDeleted() || actor.IsDead(false) ||
         &actor == RE::PlayerCharacter::GetSingleton()) return;
     REX::WARN("Loot Midget {:08X}: removing failed encounter ({})", id, reason);
+    labels.erase(id);
     midgetHandles.erase(id);
     pitchedVoiceSoundIDs.erase(id);
     if (!actor.IsDisabled()) actor.Disable();

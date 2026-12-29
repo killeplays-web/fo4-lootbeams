@@ -232,7 +232,7 @@ inline const char* spawnBlocker(RE::Actor& actor) {
     if (!actor.movementController) return "missing movement controller";
     if (!process->middleHigh->charController) return "missing character controller";
     if (actor.knockState) return "knocked down";
-    // Synchronized animation alone does not hide the body. Defer equipment during it.
+    // Synchronized animation alone does not hide the body. Skip equip while synchronized.
     if (actor.IsSwimming()) return "swimming";
     if (actor.DoGetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return "sitting or sleeping";
     return nullptr;
@@ -788,22 +788,36 @@ inline bool dropMidgetPack(const DeathSite& site) {
             if (item.object && item.object->IsWeapon()) used.insert(item.object->GetFormID());
         }
     }
-    const auto originalCount = used.size();
+    unsigned scheduled = 0;
+    // Exclusions last for this pack only. Never silently replace legendary
+    // rolls with lower tiers when a template produces a unique/pre-modded item.
     std::vector<RE::TESAmmo*> gunAmmo;
     for (unsigned tier = 0; tier < counts.size(); ++tier) {
         for (unsigned i = 0; i < counts[tier]; ++i) {
-            auto item = pickDrop(tier, used);
-            if (!item) {
-                REX::WARN("Loot Midget {:08X}: no item left for tier {}", site.actor, tier);
-                continue;
-            }
-            used.insert(item->GetFormID());
-            auto extra = rolledExtra(*item, tier);
-            if (::legendary(extra)) {
+            RE::TESBoundObject* item = nullptr;
+            RE::ExtraDataList* extra = nullptr;
+            for (unsigned attempt = 0; attempt < 5; ++attempt) {
+                item = pickDrop(tier, used);
+                // Rare bases with epic upgrade odds can still roll epic after
+                // assembly, even when no unmodified base reaches that band.
+                if (!item && tier == 1) {
+                    item = pickDrop(2, used);
+                    if (item && debug) REX::INFO("Loot Midget {:08X}: empty epic pool, upgrading rare base {:08X}",
+                                               site.actor,item->GetFormID());
+                }
+                if (!item) break;
+                used.insert(item->GetFormID());
+                extra = rolledExtra(*item,tier);
+                if (!::legendary(extra)) break;
                 REX::WARN("Loot Midget rejected pre-enchanted base {:08X}", item->GetFormID());
                 delete extra;
+                extra = nullptr;
+            }
+            if (!item || !extra) {
+                REX::WARN("Loot Midget {:08X}: no eligible reward for tier {}",site.actor,tier);
                 continue;
             }
+            ++scheduled;
             // Read the ammo from the modded instance: a receiver can change it.
             RE::TESAmmo* ammo = nullptr;
             if (auto weapon = item->As<RE::TESObjectWEAP>(); weapon && weapon->IsRangedWeapon()) {
@@ -827,7 +841,7 @@ inline bool dropMidgetPack(const DeathSite& site) {
         const auto quantity = std::uniform_int_distribution<unsigned>(range.low, range.high)(randomEngine);
         schedule(site,ammo,quantity,nullptr,ordinal++);
     }
-    REX::INFO("Loot Midget {:08X}: {} tiered items selected plus ammo", site.actor, used.size() - originalCount);
+    REX::INFO("Loot Midget {:08X}: {} tiered items selected plus ammo", site.actor, scheduled);
     return true;
 }
 inline void queueSite(DeathSite site) {
@@ -1164,6 +1178,7 @@ inline void tick() {
     }
     for (auto it = pendingDeaths.begin(); it != pendingDeaths.end();) {
         if (now >= it->second.expires) {
+            REX::WARN("Loot Midget {:08X}: kill cell did not reattach in time",it->first);
             it = pendingDeaths.erase(it);
             continue;
         }
@@ -1196,7 +1211,8 @@ inline void tickVoicePitch() {
                 publishName(*actor,label->second);
         }
         if (!actor || actor->GetFormID() != formID || actor->IsDeleted() || actor->IsDisabled() ||
-            actor->IsDead(false) || !namedMidget(*actor)) {
+            actor->IsDead(false) || (!labels.contains(formID) && !namedMidget(*actor))) {
+            labels.erase(formID);
             pitchedVoiceSoundIDs.erase(formID);
             it = midgetHandles.erase(it);
             continue;
