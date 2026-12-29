@@ -13,7 +13,6 @@ inline unsigned hudRevision{};
 inline std::atomic_bool urgent{};
 inline unsigned displayRevision{};
 inline std::array<std::array<unsigned,3>,count> owners{};
-inline std::array<bool,count> redraw{}, redrawPlayer{};
 inline Time::time_point next{};
 inline std::array<Time::time_point,count> nextWarm{};
 inline std::atomic_bool debug{};
@@ -75,8 +74,6 @@ inline void reset() {
     std::lock_guard guard(mutex);
     cache = {};
     owners = {};
-    redraw = {};
-    redrawPlayer = {};
     ++displayRevision;
     requests = 1u << pip;  // Build the player's index before the Pip-Boy asks.
     hud = {};
@@ -211,10 +208,18 @@ inline int color(const std::optional<Rating>& rating) {
         return visual::rarityColor(tier);
     });
 }
+inline std::optional<Rating> menuRating(RE::TESBoundObject* object, const RE::ExtraDataList* extra,
+                                         const RE::TBO_InstanceData* instance = nullptr) {
+    // Clothing is ARMO, including mod outfits with no protection. The world
+    // armor beam switch defaults to off and should not disable row colors.
+    if (!object || options.blocked.contains(object->GetFormID())) return {};
+    if (auto armor = object->As<RE::TESObjectARMO>())
+        return armorRating(*armor, extra, instance);
+    return classify(object, extra, instance);
+}
 inline int color(RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
-    // Keep beam and menu classification/palette behavior identical.
     if (object && object->As<RE::TESAmmo>() && !options.blocked.contains(object->GetFormID())) return 0xffffff;
-    return color(classify(object, extra));
+    return color(menuRating(object, extra));
 }
 inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
     auto list = owner.inventoryList;
@@ -251,7 +256,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
         if (!label || !*label) continue;
 
         std::string name(label);
-        const auto rating = classify(row.item.object, extra, row.instance.get());
+        const auto rating = menuRating(row.item.object, extra, row.instance.get());
         const int tint = row.item.object->As<RE::TESAmmo>() && !options.blocked.contains(row.item.object->GetFormID()) ? 0xffffff : color(rating);
         const auto added = index.add(name, tint);
         addLegendary(index, name, row.item.object, extra);
@@ -298,7 +303,6 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         const bool open = owner != std::array<unsigned,3>{};
         if (owners[page] != owner) {
             owners[page] = owner;
-            redraw[page] = redrawPlayer[page] = open;
             std::lock_guard guard(mutex);
             cache[page].clear();
             ++displayRevision;
@@ -407,25 +411,10 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         if (i == quick && revision != hudRevision) continue;
         if (debug.load(std::memory_order_relaxed))
             REX::INFO("Weapon name colors: page {} indexed {} labels",i,result.entries.size());
-        if (cache[i].entries != result.entries) {
-            ++displayRevision;
-            if (i == container || i == barter) redraw[i] = true;
-            if (i == pip) {
-                if (transfer[0]) redrawPlayer[container] = true;
-                if (trade != std::array<unsigned,3>{}) redrawPlayer[barter] = true;
-            }
-        }
+        // The movie repaints visible labels when WeaponColorRevision changes.
+        // ContainerMenuBase::UpdateList can reset selection and scroll position.
+        if (cache[i].entries != result.entries) ++displayRevision;
         cache[i] = std::move(result);
     }
-    // Early row callbacks can predate the first index by several frames.
-    // Rebuild only changed sides, after unlocking (Scaleform calls us back).
-    auto refresh = [](RE::ContainerMenuBase& menu, Page page) {
-        if (menu.menuOpening || menu.suppressed || !menu.OnStack()) return;
-        if (std::exchange(redraw[page],false)) menu.UpdateList(true);
-        if (menu.OnStack() && std::exchange(redrawPlayer[page],false)) menu.UpdateList(false);
-    };
-    if (chest && transfer[0]) refresh(*chest,container);
-    if (shop && !shop->confirmingTrade && trade != std::array<unsigned,3>{}) refresh(*shop,barter);
 }
 } // namespace weaponui
-

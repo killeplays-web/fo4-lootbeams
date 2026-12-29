@@ -55,6 +55,13 @@ int main() {
     check(ammoNames.lookup("(7.62) Explosive Advanced Marksman Rifle") == 0x00ffff);
     ammoNames.add("A Light Shining In Darkness", 0xff8000);
     check(ammoNames.lookup("(.45) A Light Shining In Darkness") == 0xff8000);
+    ammoNames.add("Night-Vision Shielded Gauss Rifle", 0xab3dff);
+    for (auto ammo : {"2mm", "2mm EC", "2MM EC", "2mmEC", "2mm E.C."})
+        check(ammoNames.lookup("(" + std::string(ammo) + ") Night-Vision Shielded Gauss Rifle " + star) == 0xab3dff);
+    check(ammoNames.lookup("(custom) Night-Vision Shielded Gauss Rifle") == unchanged);
+    ammoNames.add("MC | Tank-top | Military",0xffffff);
+    check(ammoNames.lookup("MC | Tank-top | Military") == 0xffffff);
+    check(ammoNames.lookup("MC | Tank-top | Urban") == unchanged);
     check(index.lookup("Service Rifle (2)") == unchanged);
     check(index.lookup("Rifle") == unchanged);
     check(index.lookup("Service " + star + " Rifle") == unchanged);

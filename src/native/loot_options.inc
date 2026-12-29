@@ -116,6 +116,22 @@ float protection(const RE::TESObjectARMO::InstanceData& data) {
     }
     return total;
 }
+Rating armorRating(RE::TESObjectARMO& armor, const RE::ExtraDataList* extra,
+                   const RE::TBO_InstanceData* stackData) {
+    auto rating = loot::byValue(armor.armorData.value, legendary(extra));
+    if (stackData && rating.tier == Tier::legendary) {
+        auto data = static_cast<const RE::TESObjectARMO::InstanceData*>(stackData);
+        return options.thresholds.promote(rating, protection(armor.armorData), protection(*data));
+    }
+    if (extra && rating.tier == Tier::legendary) {
+        auto instance = extra->GetByType<RE::ExtraInstanceData>();
+        if (instance && instance->base == &armor && instance->data) {
+            auto data = static_cast<const RE::TESObjectARMO::InstanceData*>(instance->data.get());
+            return options.thresholds.promote(rating, protection(armor.armorData), protection(*data));
+        }
+    }
+    return rating;
+}
 std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList* extra,
                                const RE::TBO_InstanceData* stackData = nullptr) {
     if (!options.supports(obj)) {
@@ -134,21 +150,7 @@ std::optional<Rating> classify(RE::TESBoundObject* obj, const RE::ExtraDataList*
         auto rating = rate(calibration.evaluate(category(*w, d), s, improvementScore, legendary(extra)));
         return options.thresholds.promote(rating, base.damage.value_or(0), s.damage.value_or(0));
     }
-    if (auto armor = obj->As<RE::TESObjectARMO>()) {
-        auto rating = loot::byValue(armor->armorData.value, legendary(extra));
-        if (stackData && rating.tier == Tier::legendary) {
-            auto data = static_cast<const RE::TESObjectARMO::InstanceData*>(stackData);
-            return options.thresholds.promote(rating, protection(armor->armorData), protection(*data));
-        }
-        if (extra && rating.tier == Tier::legendary) {
-            auto instance = extra->GetByType<RE::ExtraInstanceData>();
-            if (instance && instance->base == armor && instance->data) {
-                auto data = static_cast<const RE::TESObjectARMO::InstanceData*>(instance->data.get());
-                return options.thresholds.promote(rating, protection(armor->armorData), protection(*data));
-            }
-        }
-        return rating;
-    }
+    if (auto armor = obj->As<RE::TESObjectARMO>()) return armorRating(*armor, extra, stackData);
     if (obj->As<RE::TESAmmo>()) {
         return Rating{Tier::common, 0.f, 1.f};
     }

@@ -33,8 +33,11 @@ inline int resolveColor(const std::optional<Rating>& rating, Palette&& palette) 
 inline bool ammoLabel(std::string_view token) {
     // Pip-Boy SWFs prepend the selected weapon's ammo type to its visible name.
     // The native inventory stack name does not include that decoration.
-    constexpr std::array<std::string_view, 20> labels{
+    constexpr std::string_view labels[]{
         ".38", ".44", ".45", ".45-70", ".308", "10mm", "5mm", "5.56", "7.62", "2mm",
+        "2mm EC", "2mmEC", "2mm E.C.", "2mm electromagnetic cartridge",
+        "fusion core", "plasma cartridge", "plasma", "cell", "fuel", ".50", ".50 cal",
+        "5.56mm", "7.62mm", "shotgun shell", "syringe", "spike", "alien blaster round",
         "shell", "fusion cell", "flamer fuel", "cryo cell", "gamma round", "railway spike",
         "missile", "mini nuke", "cannonball", "harpoon"
     };
@@ -46,7 +49,8 @@ inline bool ammoLabel(std::string_view token) {
         }
         return true;
     };
-    return std::any_of(labels.begin(), labels.end(), [&](auto label) { return equal(token, label); });
+    for (auto label : labels) if (equal(token,label)) return true;
+    return false;
 }
 // Match the underlying game display name whether B21 places its star run
 // before or after the label. Strip only known ammo labels in leading
