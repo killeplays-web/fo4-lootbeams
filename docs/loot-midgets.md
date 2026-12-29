@@ -28,7 +28,11 @@ Enable **Loot Midgets** in MCM on a test save. The switch is off by default. Dre
 
 ## Reward eligibility
 
-Ordinary bases must appear in two different eligible leveled lists, be injected into a list by script, or be specified in `sAdditionalBases`. Repeated entries in a single list count once. The exclusion list, playability checks, unique and quest markers, and pre-enchantment checks still apply. The same catalog supplies random midget weapons.
+The catalog normally requires two distinct eligible leveled lists, script injection or an entry in `sAdditionalBases`. Repeated entries in one list count once. A single eligible list is enough for approved official weapons and specific ordinary armor records, including Pack, Operators, Disciples and Trapper gear. The same catalog supplies random midget weapons.
+
+Exclusions, playability, quest and unique checks still apply. Pre-enchanted bases are rejected except for the exact stock effects on the Flamer, Railway Rifle, Radium Rifle and Harpoon Gun. The finished roll is still checked for existing legendary mods.
+
+Use `bDebugLog=1` to see accepted form IDs when the catalog is built. Catalog membership does not guarantee a drop. Armor below 250 caps can enter legendary rolls only when `iLegendaryArmor` is above zero and a compatible slot exists. Rare and Epic armor still require base values of at least 250 and 1,000 respectively.
 
 Only standard Raider, T-45, T-51, T-60 and X-01 pieces qualify as power armor. X-02 and Black Devil are explicitly excluded. These checks control generated gear and do not delete existing items or edit NPC templates.
 

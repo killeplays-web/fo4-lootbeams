@@ -9,6 +9,7 @@
 #include <RE/A/AIProcess.h>
 #include <RE/B/BSGeometry.h>
 #include <RE/E/ExtraFactionChanges.h>
+#include <RE/E/EnchantmentItem.h>
 #include <RE/H/HighProcessData.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/settings.hpp"
@@ -387,24 +388,27 @@ inline bool restricted(const char* text) {
     return text && *text && midget::restrictedLabel(text);
 }
 template<class T>
-bool ordinary(T& item, const LootOptions::Forms& pool) {
+bool ordinary(T& item, const midget::Distribution& distribution) {
     auto id = item.GetFormID();
-    if (!pool.contains(id) || options.blocked.contains(id) || excludedBases.contains(id) ||
-        item.IsDeleted() || item.IsCreated() || !item.GetPlayable(nullptr) || item.GetBaseEnchanting() ||
+    if ((!distribution.ordinary.contains(id) && !distribution.first.contains(id)) ||
+        options.blocked.contains(id) || excludedBases.contains(id) ||
+        item.IsDeleted() || item.IsCreated() || !item.GetPlayable(nullptr) ||
         restricted(item.GetFullName()) || restricted(item.GetFormEditorID())) return false;
     // Use the source file, not the final override plugin. This also catches
     // localized X-02 records when the game did not retain their editor ID.
     auto file = item.GetFile(0);
-    const auto local = id & ((id >> 24) == 0xFE ? 0xFFFu : 0xFFFFFFu);
+    const auto effect = item.GetBaseEnchanting();
     if (!file || midget::restrictedLabel(file->GetFilename()) ||
-        !midget::sourceAllowsGear(file->GetFilename(),local,std::is_same_v<T,RE::TESObjectWEAP>)) return false;
+        !distribution.allows(id,file->GetFilename(),std::is_same_v<T,RE::TESObjectWEAP>,
+                             effect ? effect->GetFormID() : 0)) return false;
     if constexpr (requires { item.GetModel(); }) {
         if (restricted(item.GetModel())) return false;
     }
     bool reject = false;
     item.ForEachKeyword([&](RE::BGSKeyword* keyword) {
         if (!keyword) return RE::BSContainer::ForEachResult::kContinue;
-        if (restricted(keyword->formEditorID.c_str())) reject = true;
+        if (auto label = keyword->formEditorID.c_str(); label && midget::restrictedKeyword(keyword->GetFormID(),label))
+            reject = true;
         if constexpr (std::is_same_v<T,RE::TESObjectARMO>) {
             if ((keyword->GetFormID() == 0x0004D8A1 || keyword->formEditorID == "ArmorTypePower") &&
                 !midget::standardPowerPiece(id)) reject = true;
@@ -429,8 +433,7 @@ inline void buildCatalog() {
     // Require distribution evidence. Include script injections and plugin
     // overrides, never fall back to enumerating every playable quest item.
     midget::Distribution distribution;
-    auto& pool = distribution.ordinary;
-    pool = additionalBases;
+    distribution.ordinary = additionalBases;
     for (auto* list : data->GetFormArray<RE::TESLevItem>()) {
         if (!list || list->IsDeleted() || restricted(list->GetFormEditorID())) continue;
         auto add = [&](const RE::LEVELED_OBJECT* entry, bool injected) {
@@ -446,26 +449,29 @@ inline void buildCatalog() {
                 add(list->scriptAddedLists[j],true);
     }
     for (auto* weapon : data->GetFormArray<RE::TESObjectWEAP>()) {
-        if (!weapon || weapon->weaponTemplate || !ordinary(*weapon, pool) || weapon->IsBoundWeapon() || weapon->IsEmbeddedWeapon() ||
+        if (!weapon || weapon->weaponTemplate || !ordinary(*weapon, distribution) || weapon->IsBoundWeapon() || weapon->IsEmbeddedWeapon() ||
             !weaponfilter::eligible(*weapon, nullptr, true)) {
             continue;
         }
         if (weapon->IsMeleeWeapon()) {
             meleeWeapons.push_back(weapon);
+            if (debug) REX::INFO("Loot Midget catalog melee {:08X}",weapon->GetFormID());
             auto rating = ::classify(weapon, nullptr);
             if (rating && rating->tier == Tier::epic) epicMelee.push_back(weapon);
             if (rating && rating->tier == Tier::rare) rareMelee.push_back(weapon);
         }
         if (weapon->IsRangedWeapon() && weapon->weaponData.ammo) {
             rangedWeapons.push_back(weapon);
+            if (debug) REX::INFO("Loot Midget catalog ranged {:08X}",weapon->GetFormID());
             auto rating = ::classify(weapon, nullptr);
             if (rating && rating->tier == Tier::epic) epicWeapons.push_back(weapon);
             if (rating && rating->tier == Tier::rare) rareWeapons.push_back(weapon);
         }
     }
     for (auto* armor : data->GetFormArray<RE::TESObjectARMO>()) {
-        if (!armor || armor->armorTemplate || !ordinary(*armor, pool) || !droppableArmor(*armor)) continue;
+        if (!armor || armor->armorTemplate || !ordinary(*armor, distribution) || !droppableArmor(*armor)) continue;
         armorForms.push_back(armor);
+        if (debug) REX::INFO("Loot Midget catalog armor {:08X} [{}] value {}",armor->GetFormID(),armor->GetFullName(),armor->armorData.value);
         // Same value bands the loot beams use for armor.
         const auto tier = lootbeams::loot::byValue(armor->armorData.value, false).tier;
         if (tier == Tier::epic) epicArmor.push_back(armor);

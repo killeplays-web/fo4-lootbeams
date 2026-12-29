@@ -42,6 +42,45 @@ int main() {
     pool.observe(100,6,false);
     pool.observe(101,7,true);
     check(pool.ordinary.contains(100) && pool.ordinary.contains(101));
+    Distribution catalog;
+    check(!catalog.allows(0x06027414,"DLCNukaWorld.esm",false));
+    for (auto id : {0x06027414u,0x06028738u,0x06026BB8u,0x0603B8AAu}) {
+        catalog.observe(id,11,false);
+        check(catalog.allows(id,"DLCNukaWorld.esm",false));
+        check(!catalog.allows(id,"Other.esp",false));
+        check(!catalog.allows(id,"DLCNukaWorld.esm",false,0x1234));
+    }
+    for (auto id : {0x06026BB5u,0x06026BB7u,0x0604A6A1u}) {
+        catalog.observe(id,11,false);
+        check(!catalog.allows(id,"DLCNukaWorld.esm",false));
+    }
+    catalog.observe(0x0300F04E,12,false);
+    check(catalog.allows(0x0300F04E,"DLCCoast.esm",false));
+    catalog.observe(0x787D3,13,false);
+    check(catalog.allows(0x787D3,"Fallout4.esm",false));
+    for (auto id : {0x0DF42Eu,0x092217u,0x0FE268u,0x0E5881u,0x15B043u,0x03F6F8u}) {
+        catalog.observe(id,14,false);
+        check(catalog.allows(id,"Fallout4.esm",true));
+    }
+    catalog.observe(0x24A3A4,15,true);
+    check(!catalog.allows(0x24A3A4,"Fallout4.esm",true)); // VR Combat Rifle
+    check(catalog.allows(0x0FE268,"Fallout4.esm",true,0x2404C4));
+    check(catalog.allows(0x0E5881,"Fallout4.esm",true,0x23A168));
+    check(!catalog.allows(0x0DF42E,"Fallout4.esm",true,0x2404C4));
+    catalog.observe(0x04025FC4,16,false);
+    check(catalog.allows(0x04025FC4,"DLCCoast.esm",true,0x040540AA));
+    check(!catalog.allows(0x04025FC4,"DLCCoast.esm",true,0x050540AA));
+    catalog.observe(0x03010B81,17,false);
+    check(catalog.allows(0x03010B81,"DLCCoast.esm",true,0x03010B85));
+    catalog.observe(0x0605221E,18,false);
+    check(catalog.allows(0x0605221E,"DLCNukaWorld.esm",true));
+    check(!catalog.allows(0x0605221E,"Mod.esp",true));
+    catalog.observe(0x0605221E,19,false);
+    check(catalog.allows(0x0605221E,"Mod.esp",true));
+    check(!catalog.allows(0x0605221E,"ccBGSFO4115-X02.esl",true));
+    check(!restrictedKeyword(0x2501B,"dn_HasReceiverRevolver_OBSOLETE"));
+    check(!restrictedKeyword(0x2501A,"dn_HasReceiverSingleShot_OBSOLETE"));
+    check(restrictedKeyword(0x12501A,"OBSOLETE"));
     check(difficultyMultipliers(0).health == 0.75f && difficultyMultipliers(0).damage == 0.75f);
     check(difficultyMultipliers(1).health == 0.90f && difficultyMultipliers(1).damage == 0.85f);
     check(difficultyMultipliers(2).health == 1.00f && difficultyMultipliers(2).damage == 1.00f);
