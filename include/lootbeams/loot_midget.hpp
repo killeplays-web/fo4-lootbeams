@@ -23,12 +23,17 @@ inline bool restrictedLabel(std::string_view text) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) normalized.push_back(c);
     }
+    // PreWarDress and NoUniques contain accidental keyword substrings.
+    for (auto exception : {"prewardress","nouniques"}) {
+        auto at = normalized.find(exception);
+        if (at != std::string::npos) normalized.erase(at,std::string_view(exception).size());
+    }
     for (auto marker : {"x02","blackdevil","unique","quest","reward","mechanist","nolegendary",
                         "legendaryitem","legendaryweapon","legendaryarmor","haslegendary","artifact",
                         "prototype","debug","testitem","donotuse","donotplace","cutcontent",
                         "companiononly","bossloot","namedweapon","namedarmor","trophyitem",
                         "silvershroud","grognak","kellogg","maxsoncoat","weddingring","nukagirl",
-                        "weapononback","weaponsontheback","nonplayable","devgun","secretweapon","alienblaster","broadsider","cryolator",
+                        "weapononback","weaponsontheback","obsolete","nonplayable","devgun","secretweapon","alienblaster","broadsider","cryolator",
                         "junkjet","shishkebab","deliverer","teslacannon","heavyincinerator",
                         "ccdmifo4","ccbgsfo4","ccsbjfo4","ccfsvfo4","ccotmfo4","bgsfo4047"})
         if (normalized.find(marker) != std::string::npos) return true;
@@ -42,7 +47,22 @@ inline bool sourceAllowsGear(std::string_view file, std::uint32_t id, bool weapo
     if (src.empty() || (src.starts_with("cc") && src.find("fo4") != src.npos) ||
         src.starts_with("kinggathcreations_") || src == "llamacompanionheatherv2.esp" ||
         src == "companionivy.esm" || src == "settlementvisitors2.esm") return false;
-    if (!weapon) return src != "m1garand.esp" && src != "f4nvservicerifleredux.esp";
+    if (!weapon) {
+        // Companion clothing can share a display name with common loot.
+        if (src == "fallout4.esm") {
+            constexpr std::uint32_t personal[]{
+                0x13AEF5,0x237679,0x1E8CAB,0x1921D8,0x01F17B,0x1921D6,0x0E2E2C,0x237685,
+                0x1153D9,0x1F1A7F,0x237677,0x04A51F,0x237688,0x0316D4,0x237683,0x237682,
+                0x0A81AF,0x116806,0x09F252,0x0A81B0,0x22F0DD,0x116808,0x237686,0x10C3CA,
+                0x237678,0x237680,0x0E2E2E};
+            for (auto piece : personal) if (id == piece) return false;
+        }
+        if (src == "dlccoast.esm") {
+            for (auto piece : {0x022601u,0x048234u,0x0391E8u,0x0391E6u,0x046027u,0x0247C5u,0x0305BEu,0x0247C8u})
+                if (id == piece) return false;
+        }
+        return src != "m1garand.esp" && src != "f4nvservicerifleredux.esp" && src != "alyxmod.esp";
+    }
     if (src == "fallout4.esm") {
         // Ordinary weapon bases only. Dedicated LL variants can make a
         // one-off weapon like the Broadsider pass a list frequency test.
@@ -62,6 +82,8 @@ inline bool sourceAllowsGear(std::string_view file, std::uint32_t id, bool weapo
     if (src == "dlcnukaworld.esm") return id == 0x415B3 || id == 0x33B60 || id == 0x1AABC ||
                                           id == 0x52215 || id == 0x46A29 || id == 0x396A7;
     if (src.starts_with("dlcworkshop")) return false;
+    if (src == "snipersofcommonwealth.esp")
+        return id == 0x1125B || id == 0x7A20 || id == 0xF9A || id == 0x895B || id == 0x7A24 || id == 0x6AE8;
     if (src == "f4nvservicerifleredux.esp") return id == 0x176F || id == 0x1857 || id == 0x185D;
     if (src == "m1garand.esp") return id == 0xF99 || id == 0x1745;
     if (src == "csepdetour.esp" || src == "nukaworldstory.esp" || src == "slugwashsewer.esp" ||

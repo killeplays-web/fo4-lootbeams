@@ -29,6 +29,12 @@ int main() {
     check(sourceAllowsGear("CWHuntingShotgun.esp",0xF12,true));
     check(!sourceAllowsGear("DLCCoast.esm",0x4D39B,true));
     check(sourceAllowsGear("DLCCoast.esm",0x2C8B0,true));
+    check(!sourceAllowsGear("SnipersOfCommonwealth.esp",0xDD15,true));
+    check(sourceAllowsGear("SnipersOfCommonwealth.esp",0x7A20,true));
+    check(!sourceAllowsGear("Fallout4.esm",0x0A81AF,false));
+    check(!restrictedLabel("ClothesPreWarDress"));
+    check(!restrictedLabel("Random_Enemy_Weapons_DLC_NoUniques.esp"));
+    check(restrictedLabel("PreWarDress_QuestReward"));
     Distribution pool;
     pool.observe(100,5,false);
     pool.observe(100,5,false);
