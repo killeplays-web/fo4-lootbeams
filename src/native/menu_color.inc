@@ -291,7 +291,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
     }
 }
 inline Owners inventoryOwners(RE::ContainerMenu& menu) {
-    const auto source = menu.containerInv.inventoryRef;
+    auto source = menu.containerInv.inventoryRef;
     return {(source ? source : menu.containerRef).get_handle(),0,0};
 }
 inline Owners inventoryOwners(RE::BarterMenu& menu) {
