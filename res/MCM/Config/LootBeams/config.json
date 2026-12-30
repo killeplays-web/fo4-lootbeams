@@ -263,7 +263,16 @@
         {
           "id": "bDropEnemyWeapons:DeathDrops",
           "text": "Enemy weapon drops (experimental)",
-          "help": "Drop spare weapons. Fallout 4 handles the equipped weapon. If its identity is uncertain, the inventory stays intact.",
+          "help": "Drop eligible enemy weapons one at a time. Linked weapons can be taken from the ground or the body. Enables the armor option below.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bDropEnemyArmor:DeathDrops",
+          "text": "Enable Armor Drops",
+          "help": "Also drop eligible legendary armor when Enemy weapon drops is enabled. Excludes power armor. Loot Midget rewards are unchanged.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"

@@ -50,4 +50,8 @@ Replace `Data/F4SE/Plugins/LootBeams.dll` and both files in `Data/MCM/Config/Loo
 
 This experimental option changes inventories and runs independently of the visual settings. Leave it off for visual effects only. Test on a separate save before enabling it in regular play. Set iDropImpulse to 0 to disable the toss.
 
+Open MCM → Loot Beams → Gameplay. Enemy weapon drops is off by default. When enabled, each extra weapon is dropped separately and linked to the body through Fallout’s dropped-item list. Taking a linked weapon from either location should collect it once. If registration fails the weapon remains on the ground. Uncertain copies stay on the body. The existing limit of 32 drop operations per corpse still applies.
+
+Enable Armor Drops defaults to on under Enemy weapon drops. Turn it off to leave legendary armor on the body. This setting does not change Loot Midget rewards or armor beam visibility.
+
 To roll back, restore the previous package and your backup save.

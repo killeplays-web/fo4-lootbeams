@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <unordered_set>
 #include <vector>
 #include <unordered_map>
@@ -13,12 +14,16 @@ struct Identity {
     std::uint32_t owner{};
     std::uint16_t unique{};
     bool quest{};
+    std::string customName{};
     bool operator==(const Identity&) const = default;
 };
 struct Stack {
     Identity key;
     std::uint32_t count;
     bool equipped;
+    std::uint8_t slots{};
+    bool temporary{};
+    bool locked{};
     bool operator==(const Stack&) const = default;
 };
 using Stacks = std::vector<Stack>;
@@ -28,12 +33,33 @@ using Stacks = std::vector<Stack>;
 inline std::uint32_t total(const Stacks& stacks, const Identity& key) {
     std::uint32_t sum = 0;
     for (auto& s : stacks) {
-        if (s.key == key) sum += s.count;
+        if (!s.temporary && s.key == key) sum += s.count;
     }
     return sum;
 }
+inline unsigned equippedRows(const Stacks& stacks, const Identity& key) {
+    return static_cast<unsigned>(std::count_if(stacks.begin(), stacks.end(),
+        [&](const auto& s) { return !s.temporary && s.equipped && s.key == key; }));
+}
 inline bool hasEquipped(const Stacks& stacks, const Identity& key) {
-    return std::any_of(stacks.begin(), stacks.end(), [&](const auto& s) { return s.equipped && s.key == key; });
+    return equippedRows(stacks, key) != 0;
+}
+// Keep physical indices intact. Temporary menu entries must never count as real copies.
+inline bool sameState(const Stacks& a, const Stacks& b, const Identity& key) {
+    if (total(a, key) != total(b, key) || equippedRows(a, key) != equippedRows(b, key)) return false;
+    for (const auto& s : a) {
+        if (s.key != key || (!s.equipped && !s.temporary && !s.locked)) continue;
+        auto count = [&](const Stacks& rows) {
+            unsigned n = 0;
+            for (const auto& row : rows)
+                if (row.key == key && row.equipped == s.equipped && row.slots == s.slots &&
+                    row.temporary == s.temporary && row.locked == s.locked)
+                    n += (row.temporary || row.locked) ? row.count : 1u;
+            return n;
+        };
+        if (count(a) != count(b)) return false;
+    }
+    return true;
 }
 inline bool readable(const Stacks& stacks) {
     return stacks.size() <= 32 &&
@@ -47,14 +73,13 @@ struct SparePlan {
     bool matches(const Stacks& now) const {
         if (!readable(now) || !readable(expected)) return false;
         for (const auto& s : now)
-            if (total(now, s.key) != total(expected, s.key) ||
-                hasEquipped(now, s.key) != hasEquipped(expected, s.key)) return false;
+            if (!sameState(now, expected, s.key)) return false;
         for (const auto& s : expected)
-            if (total(now, s.key) != total(expected, s.key)) return false;
+            if (!sameState(expected, now, s.key)) return false;
         return true;
     }
     std::uint32_t available(const Stack& s) const {
-        if (!s.count || s.key.quest) return 0;
+        if (!s.count || s.key.quest || s.temporary || s.locked) return 0;
         const bool kept = keep && *keep == s.key;
         if (s.equipped) return kept ? s.count - 1 : 0;
         // The reserved copy comes out of the equipped stack when there is one.
@@ -114,7 +139,7 @@ using Inventory = std::unordered_map<std::uint32_t, Stacks>;
 
 // Verify a debit against every identity, allowing the engine to reorder stacks.
 inline bool debited(Stacks expected, std::size_t index, std::uint32_t n, const Stacks& after) {
-    if (!readable(expected) || index >= expected.size() || !n || n > expected[index].count) return false;
+    if (!readable(expected) || index >= expected.size() || expected[index].temporary || expected[index].locked || !n || n > expected[index].count) return false;
     expected[index].count -= n;
     if (!expected[index].count) expected.erase(expected.begin() + index);
     return SparePlan{expected, {}}.matches(after);
@@ -122,21 +147,34 @@ inline bool debited(Stacks expected, std::size_t index, std::uint32_t n, const S
 
 inline bool worldMatch(const Stacks& before, const Stacks& now, const Identity& world) {
     if (!readable(before) || !readable(now) || world.quest) return false;
-    auto count = total(before, world);
-    return count && total(now, world) == count - 1;
+    const auto count = total(before, world);
+    if (!count || total(now, world) != count - 1 || equippedRows(before, world) != 1 ||
+        equippedRows(now, world) > 1) return false;
+    for (const auto& s : before)
+        if (s.key != world && !sameState(before, now, s.key)) return false;
+    for (const auto& s : now)
+        if (s.key != world && !sameState(now, before, s.key)) return false;
+    return true;
 }
 
-// An ambiguous hand protects its own identity. Other stacks remain independent.
+// Decide the reservation against the stable inventory ONCE. Our own removals
+// must never look like a new, unconfirmed vanilla drop on the next iteration.
 inline unsigned availableLoot(const Stack& s, const Stacks& now, const Stacks& before,
-                              bool armor, bool confirmed, bool settled) {
-    if (s.key.quest || !s.count || !readable(now) || !readable(before)) return 0;
+                              bool armor, bool confirmed, bool settled, const Stacks& stable) {
+    if (s.key.quest || s.locked || s.temporary || !s.count ||
+        !readable(now) || !readable(before) || !readable(stable)) return 0;
     if (armor) return s.count;
     const auto had = total(before, s.key);
+    const auto initial = total(stable, s.key);
     const auto left = total(now, s.key);
-    if (!left || (had && left > had)) return 0;
+    if (!left || left > initial || (had && initial > had)) return 0;
+    if (equippedRows(stable, s.key) > 1 || equippedRows(before, s.key) > 1) return 0;
+    // A confirmed native link accounts for the hand even when the engine
+    // retains its equip flag on the rest of the stack.
+    if (confirmed && worldMatch(before, stable, s.key)) return s.count;
     if (s.equipped) return s.count - 1;
-    if (!hasEquipped(before, s.key) || hasEquipped(now, s.key) || confirmed) return s.count;
-    if (settled && left == had) return s.count;
+    if (!hasEquipped(before, s.key) || hasEquipped(now, s.key)) return s.count;
+    if (settled && initial == had) return s.count;
     return std::min(s.count, left - 1);
 }
 

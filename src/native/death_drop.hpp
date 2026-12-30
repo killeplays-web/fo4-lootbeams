@@ -2,6 +2,7 @@
 #include <RE/Fallout.h>
 #include <RE/A/ACTOR_LIFE_STATE.h>
 #include <RE/E/ExtraUniqueID.h>
+#include <RE/E/ExtraTextDisplayData.h>
 #include <RE/P/ProcessLists.h>
 #include <RE/T/TESEquipEvent.h>
 #include <RE/T/TESRace.h>
@@ -10,6 +11,7 @@
 #include "lootbeams/death_guard.hpp"
 #include "weapon_filter.hpp"
 #include "native_launch.hpp"
+#include "drop_links.hpp"
 #include <F4SE/F4SE.h>
 #include <atomic>
 #include <chrono>
@@ -70,6 +72,7 @@ struct Launch {
 };
 inline std::vector<Launch> launches;
 inline unsigned impulseStrength = 8;
+inline bool armorDrops = true;
 inline void tickLaunches() {
     if (!session || !enabled || launches.empty()) {
         return;
@@ -122,6 +125,7 @@ inline void clear() {
 }
 inline void loadConfig(const settings::Values& values) {
     impulseStrength = settings::number(values, "deathdrops:iDropImpulse", 8, 0, 20);
+    armorDrops = settings::number(values, "deathdrops:bDropEnemyArmor", 1, 0, 1) != 0;
     bool on = settings::number(values, "deathdrops:bDropEnemyWeapons", 0, 0, 1) != 0;
     if (enabled.exchange(on) != on) {
         ++epoch;
@@ -155,8 +159,15 @@ inline std::vector<std::uint32_t> attachments(const RE::ExtraDataList* extra) {
     std::sort(ids.begin(), ids.end());
     return ids;
 }
+inline std::string customName(const RE::ExtraDataList* extra) {
+    auto text = extra ? extra->GetByType<RE::ExtraTextDisplayData>() : nullptr;
+    if (text && (text->customNameLength || *text->ownerInstance == RE::ExtraTextDisplayData::DisplayDataType::kCustomName)) {
+        if (auto name = text->displayName.c_str()) return name;
+    }
+    return {};
+}
 inline Identity identity(RE::BGSInventoryItem& item, std::uint32_t index, const RE::ExtraDataList* extra) {
-    Identity key{attachments(extra), 0, 0, item.IsQuestObject(index)};
+    Identity key{attachments(extra), 0, 0, item.IsQuestObject(index), customName(extra)};
     if (extra) {
         if (auto unique = extra->GetByType<RE::ExtraUniqueID>()) {
             key.owner = unique->baseID;
@@ -170,7 +181,11 @@ inline Stacks readStacks(RE::BGSInventoryItem& item) {
     Stacks out;
     std::uint32_t index = 0;
     for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
-        out.push_back({identity(item, index, stack->extra.get()), stack->GetCount(), stack->IsEquipped()});
+        using Flag = RE::BGSInventoryItem::Stack::Flag;
+        const auto slots = static_cast<std::uint8_t>(static_cast<unsigned>(stack->flags.get()) &
+                                                     static_cast<unsigned>(Flag::kSlotMask));
+        out.push_back({identity(item, index, stack->extra.get()), stack->GetCount(), stack->IsEquipped(),
+                       slots, stack->flags.any(Flag::kTemporary), stack->flags.any(Flag::kEquipStateLocked)});
         if (out.size() > 32) break; // Oversized lists fail reconciliation.
     }
     return out;
@@ -191,7 +206,7 @@ inline void observe(RE::Actor& actor, RE::BGSInventoryItem& item, DeathGuard& gu
     auto weapon = item.object ? item.object->As<RE::TESObjectWEAP>() : nullptr;
     if (!weapon) return;
     for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get()) {
-        if (!stack->IsEquipped()) continue;
+        if (!stack->IsEquipped() || stack->flags.any(RE::BGSInventoryItem::Stack::Flag::kTemporary)) continue;
         const auto id = weapon->GetFormID();
         auto stacks = readStacks(item);
         guard.equipped.emplace(id, stacks);
@@ -282,13 +297,14 @@ inline Inventory snapshotLoot(RE::Actor& actor) {
     return out;
 }
 inline bool sameInstance(const RE::ExtraDataList* extra, const Identity& key) {
-    if (attachments(extra) != key.mods) return false;
+    if (attachments(extra) != key.mods || customName(extra) != key.customName) return false;
     if (!key.unique) return true;
     auto uid = extra ? extra->GetByType<RE::ExtraUniqueID>() : nullptr;
     return uid && uid->baseID == key.owner && uid->uniqueID == key.unique;
 }
 struct Ledger {
     Inventory expected;
+    Inventory stable;
     std::unordered_set<std::uint32_t> blocked;
     Inventory confirmed;
     std::unordered_set<std::uint32_t> uncertain;
@@ -305,32 +321,46 @@ inline bool reconcile(RE::Actor& actor, const DeathGuard& guard, Ledger& ledger)
             if (event.actor == actor.GetFormID()) events.push_back(event);
         }
     }
+    // Registration can precede our event window. Walk the native list as
+    // well, but require a reciprocal owner, a single item and an exact debit.
+    std::unordered_set<std::uint32_t> verified;
+    auto corpse = actor.GetHandle();
+    for (auto h : links::snapshot(actor)) {
+        auto ref = h.get();
+        if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->GetParentCell() ||
+            !ref->GetObjectReference() || links::owner(*ref) != corpse || !links::single(*ref)) continue;
+        auto base = ref->GetObjectReference()->GetFormID();
+        auto prev = guard.equipped.find(base);
+        if (prev == guard.equipped.end()) continue;
+        auto id = ref->GetFormID();
+        if (verified.contains(id)) continue;
+        for (const auto& stack : prev->second) {
+            if (!stack.equipped || stack.temporary || !sameInstance(ref->extraList.get(), stack.key) ||
+                !worldMatch(prev->second, ledger.stable[base], stack.key)) continue;
+            bool conflict = std::any_of(events.begin(), events.end(), [&](const Change& e) {
+                return e.world == id && (e.base != base || (e.count != 1 && e.count != -1) ||
+                                        (e.uid && e.uid != stack.key.unique));
+            });
+            if (conflict || total(ledger.confirmed[base], stack.key)) {
+                ledger.uncertain.insert(base);
+                break;
+            }
+            verified.insert(id);
+            ledger.confirmed[base].push_back(stack);
+            REX::INFO("Death {:08X} verified native weapon {:08X} world {:08X}", actor.GetFormID(), base, id);
+            break;
+        }
+        if (!verified.contains(id)) ledger.uncertain.insert(base);
+    }
     for (auto e : events) {
         if (!e.world || e.equip) {
             if (!e.equip && e.uid) ledger.transfers[e.base].insert(e.uid);
             else ledger.blocked.insert(e.base);
             continue;
         }
-        auto ref = RE::TESForm::GetFormByID<RE::TESObjectREFR>(e.world);
-        auto prev = guard.equipped.find(e.base);
-        bool verified = false;
-        if ((e.count == 1 || e.count == -1) && ref && !ref->IsDeleted() && !ref->IsDisabled() && ref->GetParentCell() &&
-            ref->GetObjectReference() && ref->GetObjectReference()->GetFormID() == e.base &&
-            prev != guard.equipped.end()) {
-            for (const auto& stack : prev->second) {
-                if (!stack.equipped || (e.uid && e.uid != stack.key.unique) || !sameInstance(ref->extraList.get(), stack.key) ||
-                    !worldMatch(prev->second, ledger.expected[e.base], stack.key)) continue;
-                ledger.confirmed[e.base].push_back(stack);
-                verified = true;
-                break;
-            }
-        }
-        // A missing reference cannot prove a world drop. Preserve ambiguous
-        // copies, while still allowing unrelated identities on the same base.
-        if (!verified) ledger.uncertain.insert(e.base);
-        if (!verified && prev == guard.equipped.end()) ledger.blocked.insert(e.base);
-        REX::INFO("Death {:08X} base {:08X} world {:08X} equipped debit verified {}",
-                  e.actor, e.base, e.world, verified);
+        if (verified.contains(e.world)) continue;
+        ledger.uncertain.insert(e.base);
+        if (!guard.equipped.contains(e.base)) ledger.blocked.insert(e.base);
     }
     return true;
 }
@@ -352,7 +382,7 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         auto weapon = base->As<RE::TESObjectWEAP>();
         auto armor = base->As<RE::TESObjectARMO>();
         if (!weapon && !armor) continue;
-        if (armor && (ledger.powerArmor || !armor->GetPlayable(nullptr) || armor->modelArray.empty() ||
+        if (armor && (!armorDrops || ledger.powerArmor || !armor->GetPlayable(nullptr) || armor->modelArray.empty() ||
             !armor->GetFullName() || !*armor->GetFullName() ||
             armor->HasKeywordString("ArmorTypePower") || armor->HasKeywordString("PowerArmor") ||
             armor->HasKeywordString("PowerArmorFrame"))) continue;
@@ -364,21 +394,24 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         std::uint32_t index = 0;
         for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
             const auto& row = now[index];
-            if (stack->flags.any(RE::BGSInventoryItem::Stack::Flag::kEquipStateLocked) || row.key.quest) continue;
+            if (row.temporary || row.locked || row.key.quest) continue;
             if (auto moved = ledger.transfers.find(id); moved != ledger.transfers.end() &&
                 (!row.key.unique || moved->second.contains(row.key.unique))) continue;
             auto extra = stack->extra.get();
             if (armor ? !legendary(extra) : !weaponfilter::eligible(*weapon, extra, true)) continue;
-            const bool confirmed = total(ledger.confirmed[id], row.key) > 0;
-            auto count = availableLoot(row, now, prior, armor != nullptr, confirmed, guard.observed && !ledger.uncertain.contains(id));
-            if (count) return StackChoice{base, index, count, row};
+            const bool confirmed = !ledger.uncertain.contains(id) && total(ledger.confirmed[id], row.key) > 0;
+            auto count = availableLoot(row, now, prior, armor != nullptr, confirmed,
+                                       guard.observed && !ledger.uncertain.contains(id), ledger.stable.at(id));
+            // Both QuickLoot and ContainerMenu expose one copy per linked handle.
+            if (count) return StackChoice{base, index, weapon ? 1u : count, row};
         }
     }
     return {};
 }
 inline void drop(RE::Actor& actor, DeathGuard guard, Inventory stable) {
     Ledger ledger{};
-    ledger.expected = std::move(stable);
+    ledger.stable = std::move(stable);
+    ledger.expected = ledger.stable;
     ledger.powerArmor = RE::PowerArmor::ActorInPowerArmor(actor);
     if (!reconcile(actor, guard, ledger)) {
         REX::WARN("Death {:08X}: change history overflow, preserving inventory", actor.GetFormID());
@@ -442,6 +475,20 @@ inline void drop(RE::Actor& actor, DeathGuard guard, Inventory stable) {
         if (!debited(ledger.expected.at(id), c->index, c->count, remaining)) {
             REX::WARN("Death {:08X}: unexpected instance debit {:08X}, stopping", actor.GetFormID(), id);
             break;
+        }
+        if (c->base->As<RE::TESObjectWEAP>()) {
+            if (!links::single(*world)) {
+                REX::WARN("Death {:08X}: unexpected world stack {:08X}, stopping without retry",
+                          actor.GetFormID(), world->GetFormID());
+                break;
+            }
+            // Never spawn or subtract a replacement on failure. A rejected
+            // link simply leaves the original drop accessible in the world.
+            if (links::attach(actor, *world)) {
+                REX::INFO("Death {:08X} linked weapon {:08X} world {:08X}", actor.GetFormID(), id, world->GetFormID());
+            } else {
+                REX::WARN("Death {:08X} unlinked weapon {:08X} world {:08X}", actor.GetFormID(), id, world->GetFormID());
+            }
         }
         ledger.expected[id] = std::move(remaining);
         REX::INFO("Death {:08X} {} {:08X} UID {} OMODs {} inventory {} -> {} world {:08X}",

@@ -131,14 +131,57 @@ int main() {
     check(worldMatch(original, after, gun));
     check(!worldMatch(original, after, other));
     check(!worldMatch(original, original, gun));
-    check(availableLoot(after[1], after, original, false, true, true) == 2);
-    check(availableLoot(after[1], after, original, false, false, true) == 1);
-    check(availableLoot(original[0], original, original, false, false, true) == 2);
-    check(availableLoot({legendary, 1, true}, original, {}, true, false, true) == 1);
-    check(!availableLoot({quest, 1, true}, original, {}, true, false, true));
+    check(availableLoot(after[1], after, original, false, true, true, after) == 2);
+    check(availableLoot(after[1], after, original, false, false, true, after) == 1);
+    check(availableLoot(original[0], original, original, false, false, true, original) == 2);
+    check(availableLoot({legendary, 1, true}, original, {}, true, false, true, original) == 1);
+    check(!availableLoot({quest, 1, true}, original, {}, true, false, true, original));
     check(debited(after, 0, 1, {after[2], after[1]}));
     check(!debited(after, 0, 1, {after[0], after[1]}));
     check(!debited(after, 1, 3, {}));
     check(!debited(after, 3, 1, after));
     check(!readable({{gun, 65536, false}}));
+
+    // Replay the production loop with a new physical layout after each drop.
+    auto replay = [&](Stacks rows, bool confirmed, bool settled) {
+        const Stacks before{{gun, 3, true}};
+        const Stacks stable = rows;
+        unsigned removed = 0;
+        for (;;) {
+            std::size_t i = 0;
+            for (; i < rows.size(); ++i)
+                if (availableLoot(rows[i], rows, before, false, confirmed, settled, stable)) break;
+            if (i == rows.size()) break;
+            auto prior = rows;
+            if (!--rows[i].count) rows.erase(rows.begin() + i);
+            std::reverse(rows.begin(), rows.end());
+            check(debited(prior, i, 1, rows));
+            check(++removed <= 3);
+        }
+        return removed;
+    };
+    check(replay({{gun,3,true}},false,true) == 2);
+    check(replay({{gun,1,true},{gun,2,false}},false,true) == 2);
+    check(replay({{gun,3,false}},false,true) == 3);
+    check(replay({{gun,1,false},{gun,2,false}},false,true) == 3);
+    check(replay({{gun,2,false},{gun,1,false}},false,true) == 3);
+    check(replay({{gun,1,false},{gun,1,false},{gun,1,false}},false,true) == 3);
+    check(replay({{gun,2,true}},true,true) == 2);
+    check(replay({{gun,2,false}},true,true) == 2);
+    check(replay({{gun,2,false}},false,false) == 1);
+    check(replay({{gun,2,true},{gun,1,true}},false,true) == 0);
+    Stack menu{gun,1,false,0,true};
+    Stack locked{gun,3,true,1,false,true};
+    check(replay({menu,{gun,2,false}},true,true) == 2);
+    check(replay({locked},false,true) == 0);
+    check(!debited({menu},0,1,{}));
+    check(!debited({locked},0,1,{{gun,2,true,1,false,true}}));
+    check(!debited({{gun,3,true}},0,1,{{gun,1,true},{gun,1,true}}));
+    check(!debited({{gun,3,true,1}},0,1,{{gun,2,true,2}}));
+    check(!worldMatch(original,{{gun,2,false}},gun));
+    check(!worldMatch({{gun,3,true}},{{gun,2,false},{other,1,false}},gun));
+    auto renamed = gun;
+    renamed.customName = "Prototype";
+    check(!debited({{gun,1,false},{renamed,1,false}},0,1,{{gun,1,false}}));
+    check(!worldMatch({{gun,2,true}},{{renamed,1,false}},gun));
 }
