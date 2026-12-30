@@ -9,6 +9,7 @@ struct Saved {
     int original = unchanged, written = unchanged;
     RGB old = neutral, applied = neutral;
     bool adjusted = false;
+    std::optional<unsigned> inlineRevision;
 };
 inline bool object(const Value& parent, const char* name, Value& value) {
     return parent.IsObject() && parent.GetMember(name,&value) && value.IsObject();
@@ -94,11 +95,26 @@ inline unsigned quickRows(RE::HUDMenu& menu, std::array<Saved,16>& saved, bool c
     if (!child(center,"QuickContainerWidget_mc",widget) &&
         !child(menu.menuObj,"QuickContainerWidget_mc",widget)) return 0;
     if (!child(widget,"ListItems_mc",list)) return 0;
+    unsigned revision;
+    {
+        std::lock_guard lock(mutex);
+        revision = displayRevision;
+    }
     unsigned painted = 0;
     for (unsigned i=0;i<saved.size();++i) {
         Value row, data, field;
         auto keyName = "ItemText" + std::to_string(i);
         if (!child(list,keyName.c_str(),row)) break;
+        // The inline renderer also runs on every selection/data change.
+        // Only ask it to redraw after a new index arrives. Do not restore
+        // stale colors from this slot over a recycled inline row.
+        if (row.HasMember("lbDrawQuick")) {
+            auto& slot = saved[i];
+            if (clear) slot = {};
+            else if (slot.inlineRevision != revision &&
+                     row.Invoke("lbDrawQuick",nullptr,nullptr,0)) slot.inlineRevision = revision;
+            continue;
+        }
         if (!object(row,"ItemName_tf",field)) continue;
         if (!clear && !row.GetMember("data",&data)) data = Value{};
         if (paint(field,data,quick,saved[i],clear)) ++painted;
@@ -151,6 +167,9 @@ inline void schedule(Time::time_point now, Owners chest, bool clear) {
             if (object(transfer->menuObj,"ContainerList_mc",list)) {
                 c = visitVisible(list,[&](unsigned i,Value& row,Value& entry) {
                     Value field;
+                    // Patched transfer rows own both their fill and their outline.
+                    // A second writer here could restore the previous item's tint.
+                    if (row.HasMember("lbInlineColors")) return false;
                     return i < otherSaved.size() && object(row,"textField",field) &&
                            paint(field,entry,container,otherSaved[i],clear);
                 });

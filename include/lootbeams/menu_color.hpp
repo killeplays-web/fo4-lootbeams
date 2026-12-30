@@ -161,6 +161,17 @@ struct AddResult {
 };
 struct Index {
     std::unordered_map<std::string, int> entries;
+    // A chest can contain the same display name at several legendary
+    // ranks. Only use this tie breaker when the row supplies the rank.
+    std::unordered_map<std::string, int> ranked;
+    void addRanked(std::string_view label, int rank, int tint) {
+        if (rank < 1 || rank > 5) return;
+        auto id = key(label);
+        if (id.empty()) return;
+        id.push_back(static_cast<char>(rank));
+        auto [it, inserted] = ranked.try_emplace(std::move(id), tint);
+        if (!inserted && it->second != tint) it->second = unchanged;
+    }
     std::unordered_map<std::string, int> itemStars;
     std::unordered_map<std::string, int> effectStars;
     AddResult add(std::string_view label, int color) {
@@ -176,8 +187,23 @@ struct Index {
         return {AddState::conflict, previous};
     }
     int lookup(std::string_view label) const {
-        auto it = entries.find(key(label));
-        return it == entries.end() ? unchanged : it->second;
+        auto id = key(label);
+        auto it = entries.find(id);
+        if (it == entries.end()) return unchanged;
+        if (it->second != unchanged || ranked.empty()) return it->second;
+        constexpr std::string_view star = "\xE2\x98\x85";
+        int rank = 0;
+        while (!label.empty()) {
+            if (label.back() == ' ' || label.back() == '\t') label.remove_suffix(1);
+            else if (label.ends_with(star)) {
+                label.remove_suffix(star.size());
+                if (++rank > 5) return unchanged;
+            } else break;
+        }
+        if (!rank) return unchanged;
+        id.push_back(static_cast<char>(rank));
+        auto match = ranked.find(id);
+        return match == ranked.end() ? unchanged : match->second;
     }
     bool contains(std::string_view label) const { return entries.contains(key(label)); }
     static AddResult addCount(std::unordered_map<std::string, int>& target,
@@ -202,6 +228,6 @@ struct Index {
         const auto& map = effect ? effectStars : itemStars;
         return map.contains(key(label));
     }
-    void clear() { entries.clear(); itemStars.clear(); effectStars.clear(); }
+    void clear() { entries.clear(); ranked.clear(); itemStars.clear(); effectStars.clear(); }
 };
 }

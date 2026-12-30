@@ -36,7 +36,7 @@ inline unsigned trailingStars(std::string_view label) {
     return count;
 }
 inline void addLegendary(Index& index, std::string_view label,
-                         RE::TESBoundObject* object, const RE::ExtraDataList* extra) {
+                         RE::TESBoundObject* object, const RE::ExtraDataList* extra, int tint) {
     if (!object || !extra) return;
     const auto* api = legendaryapi::get();
     auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>();
@@ -48,6 +48,7 @@ inline void addLegendary(Index& index, std::string_view label,
     }
     if (stars <= 0 && vanilla) stars = 1;
     index.addItemStars(label, std::clamp(stars, 0, 5));
+    if (stars > 0 && stars <= 5) index.addRanked(label, stars, tint);
     bool foundEffect = false;
     if (instance && instance->values && api && api->starSlot) {
         for (const auto& entry : instance->GetIndexData()) {
@@ -118,6 +119,10 @@ public:
             request(static_cast<Page>(page));
             std::lock_guard guard(mutex);
             value = cache[page].lookup(name);
+            // A move can bind a new destination row before either index
+            // has been rebuilt. Refresh both sides on the next scan even
+            // when just one renderer requested a color.
+            if (page == container || page == barter) request(pip);
         }
         *p.retVal = value;
         if (debug.load(std::memory_order_relaxed) && kind[0] != 'x') {
@@ -243,7 +248,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
                 if (s->GetCount() <= 0) continue;
                 Row row{item,s->extra,{}};
                 // Resolve by stack, not by base form. Never retain a borrowed instance.
-                if (equipment && (page == container || page == barter || page == pip || page == quick)) {
+                if (equipment && (page == container || page == barter || page == pip || page == quick || page == workbench)) {
                     auto data = item.GetInstanceData(slot);
                     if (data && data != item.object->GetBaseInstanceData()) row.instance.reset(data);
                 }
@@ -262,7 +267,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
         const auto rating = menuRating(row.item.object, extra, row.instance.get());
         const int tint = row.item.object->As<RE::TESAmmo>() && !options.blocked.contains(row.item.object->GetFormID()) ? 0xffffff : color(rating);
         const auto added = index.add(name, tint);
-        addLegendary(index, name, row.item.object, extra);
+        addLegendary(index, name, row.item.object, extra, tint);
 
         if (debug.load(std::memory_order_relaxed)) {
             const auto weapon = row.item.object->As<RE::TESObjectWEAP>();
@@ -391,7 +396,11 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         labels::schedule(now,owners[container],false);
         return;
     }
-    const unsigned pages = requests.exchange(0, std::memory_order_relaxed);
+    unsigned pages = requests.exchange(0, std::memory_order_relaxed);
+    if (pages & (1u << pip)) {
+        for (Page side : {container,barter})
+            if (owners[side] != Owners{}) pages |= 1u << side;
+    }
     next = now + 250ms;
     for (unsigned i=0; i<count; ++i) {
         if (!(pages & (1u << i))) continue;
@@ -412,8 +421,9 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
                     if (auto label = menu->GetCurrentName(); label && *label) {
                         std::string name(label);
                         auto extra = menu->GetItemExtraDataList();
-                        result.add(name, color(obj,extra));
-                        addLegendary(result, name, obj, extra);
+                        const int tint = color(obj,extra);
+                        result.add(name, tint);
+                        addLegendary(result, name, obj, extra, tint);
                     }
                 }
             }
@@ -459,7 +469,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         if (i == quick && revision != hudRevision) continue;
         if (debug.load(std::memory_order_relaxed))
             REX::INFO("Weapon name colors: page {} indexed {} labels",i,result.entries.size());
-        if (cache[i].entries != result.entries) {
+        if (cache[i].entries != result.entries || cache[i].ranked != result.ranked) {
             ++displayRevision;
             for (Page side : {container,barter}) {
                 if ((i == pip || i == side) && owners[side] != Owners{}) dirty[side] = true;

@@ -137,6 +137,18 @@ int main() {
     check(index.lookup("Custom") == unchanged);
     index.add(star, 0x00ffff);
     check(index.lookup("") == unchanged);
+    Index chest;
+    chest.add("Combat Rifle", 0x33ff33);
+    chest.add("Combat Rifle", 0x00ffff);
+    chest.addRanked("Combat Rifle", 1, 0x33ff33);
+    chest.addRanked("Combat Rifle", 2, 0x00ffff);
+    check(chest.lookup("Combat Rifle") == unchanged);
+    check(chest.lookup("(.45) Combat Rifle " + star + star) == 0x00ffff);
+    check(chest.lookup("Combat Rifle " + star) == 0x33ff33);
+    chest.addRanked("Combat Rifle", 2, 0x2e73ff);
+    check(chest.lookup("Combat Rifle " + star + star) == unchanged);
+    chest.clear();
+    check(chest.ranked.empty());
     Index stars;
     check(stars.addItemStars("Legendary Rifle " + star + star, 2).state == AddState::inserted);
     check(stars.lookupStars("Legendary Rifle") == 2);
