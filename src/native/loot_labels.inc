@@ -159,7 +159,7 @@ inline void schedule(Time::time_point now, Owners chest, bool clear) {
         if (current && (targeted || std::any_of(quickSaved.begin(),quickSaved.end(),
                 [](const Saved& s) { return s.written != unchanged; }))) {
             auto menu = ui->GetMenu<RE::HUDMenu>();
-            if (menu && menu->OnStack() && !menu->menuOpening)
+            if (menu && menu->OnStack() && menu->uiMovie)
                 q = quickRows(*menu,quickSaved,!targeted);
         }
         if (debug && (lastQuick != q || lastOther != c))
