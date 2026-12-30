@@ -141,7 +141,15 @@ using Inventory = std::unordered_map<std::uint32_t, Stacks>;
 inline bool debited(Stacks expected, std::size_t index, std::uint32_t n, const Stacks& after) {
     if (!readable(expected) || index >= expected.size() || expected[index].temporary || expected[index].locked || !n || n > expected[index].count) return false;
     expected[index].count -= n;
-    if (!expected[index].count) expected.erase(expected.begin() + index);
+    // Removing one copy may clear the equipped bit on the remainder.
+    // Allow only this transition, never a move to a different slot or identity.
+    if (!expected[index].count) {
+        expected.erase(expected.begin() + index);
+    } else if (expected[index].equipped && equippedRows(expected,expected[index].key) == 1 &&
+               !hasEquipped(after,expected[index].key)) {
+        expected[index].equipped = false;
+        expected[index].slots = 0;
+    }
     return SparePlan{expected, {}}.matches(after);
 }
 
@@ -172,6 +180,13 @@ inline unsigned availableLoot(const Stack& s, const Stacks& now, const Stacks& b
     // A confirmed native link accounts for the hand even when the engine
     // retains its equip flag on the rest of the stack.
     if (confirmed && worldMatch(before, stable, s.key)) return s.count;
+    // A dead actor can retain the equipped flag indefinitely when the game
+    // skips its drop. Release the hand only if the whole base still balances,
+    // with one known hand and no menu copies or changes to sibling stacks.
+    if (s.equipped && settled && initial == had && equippedRows(before,s.key) == 1 &&
+        std::none_of(stable.begin(),stable.end(),[](const Stack& row) {
+            return row.temporary || row.locked;
+        }) && SparePlan{before,{}}.matches(stable)) return s.count;
     if (s.equipped) return s.count - 1;
     if (!hasEquipped(before, s.key) || hasEquipped(now, s.key)) return s.count;
     if (settled && initial == had) return s.count;

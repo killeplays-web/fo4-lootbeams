@@ -34,6 +34,7 @@ struct Entry {
     Clock::time_point expires;
     DeathGuard guard;
     std::optional<Inventory> sample{};
+    const char* waiting = "first sample";
 };
 struct Dying {
     Clock::time_point expires;
@@ -310,6 +311,7 @@ struct Ledger {
     std::unordered_set<std::uint32_t> uncertain;
     std::unordered_map<std::uint32_t, std::unordered_set<std::uint16_t>> transfers;
     bool powerArmor{};
+    std::unordered_set<std::uint32_t> diagnosed;
 };
 inline bool reconcile(RE::Actor& actor, const DeathGuard& guard, Ledger& ledger) {
     std::vector<Change> events;
@@ -394,14 +396,22 @@ inline std::optional<StackChoice> choose(RE::Actor& actor, const DeathGuard& gua
         std::uint32_t index = 0;
         for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get(), ++index) {
             const auto& row = now[index];
-            if (row.temporary || row.locked || row.key.quest) continue;
-            if (auto moved = ledger.transfers.find(id); moved != ledger.transfers.end() &&
-                (!row.key.unique || moved->second.contains(row.key.unique))) continue;
+            auto moved = ledger.transfers.find(id);
+            const bool transferred = moved != ledger.transfers.end() &&
+                                     (!row.key.unique || moved->second.contains(row.key.unique));
             auto extra = stack->extra.get();
-            if (armor ? !legendary(extra) : !weaponfilter::eligible(*weapon, extra, true)) continue;
+            const char* skip = row.temporary ? "temporary menu row" : row.locked ? "equip lock" :
+                               row.key.quest ? "quest" : transferred ? "transfer" :
+                               (armor ? !legendary(extra) : !weaponfilter::eligible(*weapon, extra, true)) ?
+                                   "filter" : nullptr;
             const bool confirmed = !ledger.uncertain.contains(id) && total(ledger.confirmed[id], row.key) > 0;
-            auto count = availableLoot(row, now, prior, armor != nullptr, confirmed,
-                                       guard.observed && !ledger.uncertain.contains(id), ledger.stable.at(id));
+            const bool settled = guard.observed && !ledger.uncertain.contains(id) && moved == ledger.transfers.end();
+            auto count = skip ? 0u : availableLoot(row, now, prior, armor != nullptr, confirmed, settled, ledger.stable.at(id));
+            if (weapon && !count && ledger.diagnosed.insert(id).second) {
+                REX::INFO("Death {:08X} retained weapon {:08X} stack {} reason {} equipped {} prior {} stable {} settled {}",
+                          actor.GetFormID(),id,index,skip ? skip : "hand guard",row.equipped,
+                          total(prior,row.key),total(ledger.stable.at(id),row.key),settled);
+            }
             // Both QuickLoot and ContainerMenu expose one copy per linked handle.
             if (count) return StackChoice{base, index, weapon ? 1u : count, row};
         }
@@ -525,7 +535,7 @@ inline void tick() {
     unsigned budget = 2;
     for (auto it = pending.begin(); it != pending.end();) {
         if (it->second.expires < now) {
-            REX::WARN("Death {:08X}: expired before stable inventory and loaded 3D", it->first);
+            REX::WARN("Death {:08X}: expired waiting for {}", it->first, it->second.waiting);
             it = pending.erase(it);
             continue;
         }
@@ -533,22 +543,31 @@ inline void tick() {
             ++it;
             continue;
         }
+        it->second.waiting = "loaded corpse 3D";
         auto ref = it->second.handle.get();
         if (!ref || ref->IsDeleted() || ref->IsDisabled() || !ref->GetParentCell() || !ref->Get3D()) {
             ++it;
             continue;
         }
+        it->second.waiting = "confirmed death";
         auto actor = ref->As<RE::Actor>();
         if (!actor || actor == player || !actor->IsDead(false)) {
             ++it;
             continue;
         }
         auto p = actor->GetPosition(), q = player->GetPosition();
-        if (std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) > 1800.f) {
+        it->second.waiting = "nearby attached cell";
+        auto cell = actor->GetParentCell();
+        auto here = player->GetParentCell();
+        if (!here || !cell->IsAttached() || (cell != here && (cell->IsInterior() || here->IsInterior() ||
+            cell->worldSpace != here->worldSpace)) ||
+            std::hypot(p.x - q.x, p.y - q.y, p.z - q.z) > 4096.f) {
             ++it;
             continue;
         }
         --budget;
+        it->second.waiting = "stable inventory";
+        if (!actor->inventoryList) { ++it; continue; }
         auto current = snapshotLoot(*actor);
         if (!it->second.sample || *it->second.sample != current) {
             it->second.sample = std::move(current);
@@ -627,7 +646,7 @@ class Sink final : public RE::BSTEventSink<RE::TESDeathEvent> {
                 }
                 rememberEquipped(*actor, guard);
                 if (!guard.observed) guard.since = checkpoint();
-                pending.emplace(id, Entry{h, now + 1s, now + 12s, std::move(guard)});
+                pending.emplace(id, Entry{h, now + 1s, now + 60s, std::move(guard)});
             });
         }
         return RE::BSEventNotifyControl::kContinue;

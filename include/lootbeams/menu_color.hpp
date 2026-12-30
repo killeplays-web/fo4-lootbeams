@@ -22,8 +22,8 @@ std::optional<std::uint32_t> rowIndex(const Value& value, std::uint32_t limit) {
 // Called on the movie thread with the current list. A filtered/scrolled
 // entry's itemIndex is not its clipIndex. Check both directions before
 // asking the existing renderer to paint it. Never rebuild the data provider.
-template <class Value>
-unsigned refreshVisible(Value& list) {
+template <class Value, class Visitor>
+unsigned visitVisible(Value& list, Visitor visit) {
     Value capacity, entries;
     if (!list.IsObject() || !list.GetMember("numListItems",&capacity) ||
         !list.GetMember("entryList",&entries) || !entries.IsArray()) return 0;
@@ -39,9 +39,23 @@ unsigned refreshVisible(Value& list) {
         auto item = rowIndex(index,size);
         if (!item || !entries.GetElement(*item,&entry) || !entry.IsObject() ||
             !entry.GetMember("clipIndex",&back) || rowIndex(back,*count) != i) continue;
-        if (list.Invoke("UpdateEntry",nullptr,&entry,1)) ++updated;
+        if (visit(i,clip,entry)) ++updated;
     }
     return updated;
+}
+
+template <class Value>
+unsigned refreshVisible(Value& list) {
+    return visitVisible(list,[&](unsigned,Value&,Value& entry) {
+        return list.Invoke("UpdateEntry",nullptr,&entry,1);
+    });
+}
+
+// Scaleform concatenates child and parent multipliers when drawing. Keep
+// compensation local to the name. Never change a list, indicator or HUD group.
+inline double compensate(double parent) {
+    if (!std::isfinite(parent) || parent <= 0) return 1.0;
+    return std::clamp(1.0 / parent, 0.125, 64.0);
 }
 
 constexpr int unchanged = -1;

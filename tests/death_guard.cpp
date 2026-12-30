@@ -133,7 +133,7 @@ int main() {
     check(!worldMatch(original, original, gun));
     check(availableLoot(after[1], after, original, false, true, true, after) == 2);
     check(availableLoot(after[1], after, original, false, false, true, after) == 1);
-    check(availableLoot(original[0], original, original, false, false, true, original) == 2);
+    check(availableLoot(original[0], original, original, false, false, true, original) == 3);
     check(availableLoot({legendary, 1, true}, original, {}, true, false, true, original) == 1);
     check(!availableLoot({quest, 1, true}, original, {}, true, false, true, original));
     check(debited(after, 0, 1, {after[2], after[1]}));
@@ -160,8 +160,14 @@ int main() {
         }
         return removed;
     };
-    check(replay({{gun,3,true}},false,true) == 2);
-    check(replay({{gun,1,true},{gun,2,false}},false,true) == 2);
+    check(replay({{gun,3,true}},false,true) == 3);
+    check(replay({{gun,3,true}},false,false) == 2);
+    const Stacks heldOne{{gun,1,true,1}};
+    check(availableLoot(heldOne[0],heldOne,heldOne,false,false,true,heldOne)==1);
+    check(!availableLoot(heldOne[0],heldOne,heldOne,false,false,false,heldOne));
+    check(!availableLoot(heldOne[0],heldOne,{},false,false,true,heldOne));
+    check(debited({{gun,3,true,1}},0,1,{{gun,2,false}}));
+    check(replay({{gun,1,true},{gun,2,false}},false,true) == 3);
     check(replay({{gun,3,false}},false,true) == 3);
     check(replay({{gun,1,false},{gun,2,false}},false,true) == 3);
     check(replay({{gun,2,false},{gun,1,false}},false,true) == 3);

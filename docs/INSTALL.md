@@ -24,7 +24,7 @@ Use MCM → Loot filters. Weapons, collectibles and aid are on by default. Armor
 
 - Magazines, bobbleheads, recipes and other collectibles each have a switch. They share Pearlescent cyan (#00FFFF) with a shorter beam.
 - Stimpaks and medicine have a separate switch from food and drinks. Both use health red (#CF4747). Drugs and chems use deep crimson (#A41028).
-- Loose armor and ammunition use the base value per item. Uncommon starts at 50 caps, rare at 250 and epic at 1000.
+- Clothing and armor use the higher tier from value or protection, including upgrades. Uncommon starts at 25 caps or 5 protection, rare at 250 or 20, epic at 1000 or 50. Legendary gear keeps its existing promotion rules.
 
 Collectibles use keywords, models and names across plugins. Other collectibles include game tapes and tagged collectibles. For unrecognized items, add base forms to sCollectibles under [Main] in Data/F4SE/Plugins/LootBeams.ini. For example, sCollectibles=MyMod.esp|000801,Example.esl|802. These use the Other collectibles switch. The blacklist takes priority.
 

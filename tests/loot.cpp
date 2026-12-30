@@ -22,6 +22,14 @@ int main() {
     check(loot::byValue(1, true).tier == Tier::legendary);
     check(!loot::allowed(Tier::epic, 0, true) && loot::allowed(Tier::legendary, 4, true));
     check(!loot::allowed(Tier::rare, 3, false));
+    check(loot::apparel(24,4,false).tier == Tier::common);
+    check(loot::apparel(30,0,false).tier == Tier::uncommon);
+    check(loot::apparel(0,5,false).tier == Tier::uncommon);
+    check(loot::apparel(250,0,false).tier == Tier::rare);
+    check(loot::apparel(30,20,false).tier == Tier::rare);
+    check(loot::apparel(0,50,false).tier == Tier::epic);
+    check(loot::apparel(1000,5,false).tier == Tier::epic);
+    check(loot::apparel(1000,50,true).tier == Tier::legendary);
     const auto gold = loot::byValue(1, true);
     const loot::RollThresholds rolls;
     check(rolls.promote(gold, 100, 124).tier == Tier::legendary);

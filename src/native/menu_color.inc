@@ -243,7 +243,7 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
                 if (s->GetCount() <= 0) continue;
                 Row row{item,s->extra,{}};
                 // Resolve by stack, not by base form. Never retain a borrowed instance.
-                if (equipment && (page == container || page == barter || page == pip)) {
+                if (equipment && (page == container || page == barter || page == pip || page == quick)) {
                     auto data = item.GetInstanceData(slot);
                     if (data && data != item.object->GetBaseInstanceData()) row.instance.reset(data);
                 }
@@ -330,8 +330,12 @@ void scheduleRepaint(Menu* menu, Page page) {
             REX::INFO("Menu color repaint page {}: {} player, {} other",static_cast<unsigned>(page),left,right);
     });
 }
+#include "loot_labels.inc"
 inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) {
-    if (!enabled) return;
+    if (!enabled) {
+        labels::schedule(now,{},true);
+        return;
+    }
 
     // Warm active menu pages before Scaleform first requests a row color. The
     // callback also queues a scan on demand; these timers keep changed stacks
@@ -373,12 +377,20 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
             nextWarm[workbench] = now + 750ms;
         }
     }
-    if (hud.get_handle() && now >= nextWarm[quick]) {
+    bool hasQuickTarget;
+    {
+        std::lock_guard guard(mutex);
+        hasQuickTarget = static_cast<bool>(hud);
+    }
+    if (hasQuickTarget && now >= nextWarm[quick]) {
         request(quick);
         nextWarm[quick] = now + 750ms;
     }
 
-    if ((!urgent.exchange(false) && now < next) || !requests.load(std::memory_order_relaxed)) return;
+    if ((!urgent.exchange(false) && now < next) || !requests.load(std::memory_order_relaxed)) {
+        labels::schedule(now,owners[container],false);
+        return;
+    }
     const unsigned pages = requests.exchange(0, std::memory_order_relaxed);
     next = now + 250ms;
     for (unsigned i=0; i<count; ++i) {
@@ -457,5 +469,6 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
     }
     scheduleRepaint(chest.get(),container);
     scheduleRepaint(shop.get(),barter);
+    labels::schedule(now,owners[container],false);
 }
 } // namespace weaponui

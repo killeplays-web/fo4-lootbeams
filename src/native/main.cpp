@@ -5,6 +5,7 @@
 #include <RE/B/BGSSoundDescriptorForm.h>
 #include <deque>
 #include <RE/C/ContainerMenu.h>
+#include <RE/H/HUDMenu.h>
 #include <RE/E/ExamineMenu.h>
 #include <Scaleform/G/GFx_FunctionHandler.h>
 #include <Scaleform/G/GFx_Movie.h>

@@ -37,6 +37,17 @@ inline Rating byValue(unsigned value, bool legendary) {
                                 : Tier::common;
     return {tier, unit(value / 1000.f), .25f};
 }
+// World drops and inventory rows use the stronger of value and protection.
+// Preserve the separate byValue bands used for random reward generation.
+inline Rating apparel(unsigned value, float protection, bool legendary) {
+    auto rating = byValue(value,legendary);
+    if (legendary) return rating;
+    if (!std::isfinite(protection)) protection = 0;
+    if (protection >= 50 || value >= 1000) rating.tier = Tier::epic;
+    else if (protection >= 20 || value >= 250) rating.tier = Tier::rare;
+    else if (protection >= 5 || value >= 25) rating.tier = Tier::uncommon;
+    return rating;
+}
 struct RollThresholds {
     unsigned seraph = 25, pearl = 50;
     Rating promote(Rating rating, float base, float current) const {

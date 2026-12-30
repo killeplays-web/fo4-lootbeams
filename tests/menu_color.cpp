@@ -54,6 +54,15 @@ struct MovieValue {
 int main() {
     MovieValue inventory(MovieValue::list), missing;
     check(refreshVisible(missing) == 0);
+    check(visitVisible(inventory,[](unsigned slot, MovieValue& clip, MovieValue& entry) {
+        return slot == clip.id && ((slot == 0 && entry.id == 14) || (slot == 1 && entry.id == 7));
+    }) == 2);
+    check(inventory.updated.empty());
+    check(std::abs(compensate(.08) * .08 - 1.) < .0001);
+    check(compensate(1.) == 1. && compensate(0.) == 1. && compensate(.00001) == 64.);
+    Index corpse;
+    corpse.add("Bayoneted Sniper Rifle",0x2e73ff);
+    check(corpse.lookup("(.308) Bayoneted Sniper Rifle") == 0x2e73ff);
     check(refreshVisible(inventory) == 2);
     check(inventory.updated == std::vector<unsigned>{14,7});
     static_assert(rgb(styles[unsigned(Tier::seraph)].color) == 0xFF9AB8);
