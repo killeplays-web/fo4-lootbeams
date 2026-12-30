@@ -3,7 +3,59 @@
 using namespace lootbeams;
 using namespace lootbeams::menucolor;
 void check(bool value) { if (!value) std::abort(); }
+// Filtered inventory list with a hidden clip, an out-of-date mapping and
+// visible items whose entry indices differ from their clip indices.
+struct MovieValue {
+    enum Kind { invalid, list, array, clip, entry, boolean, number } kind{invalid};
+    unsigned id{};
+    MovieValue() = default;
+    MovieValue(Kind k, unsigned v = 0) : kind(k), id(v) {}
+    explicit MovieValue(unsigned v) : kind(number), id(v) {}
+    bool IsUInt() const { return kind == number; }
+    unsigned GetUInt() const { return id; }
+    bool IsInt() const { return false; }
+    int GetInt() const { std::abort(); }
+    bool IsNumber() const { return false; }
+    double GetNumber() const { std::abort(); }
+    bool IsObject() const { return kind == list || kind == clip || kind == entry; }
+    bool IsBoolean() const { return kind == boolean; }
+    bool GetBoolean() const { return id != 0; }
+    bool IsArray() const { return kind == array; }
+    unsigned GetArraySize() const { return 29; }
+    bool GetElement(unsigned i, MovieValue* out) const {
+        check(IsArray() && i < GetArraySize());
+        *out = {entry,i};
+        return true;
+    }
+    bool GetMember(std::string_view name, MovieValue* out) const {
+        if (kind == list && name == "numListItems") *out = {number,5};
+        else if (kind == list && name == "entryList") *out = {array};
+        else if (kind == clip && name == "visible") *out = {boolean,id != 2};
+        else if (kind == clip && name == "itemIndex") {
+            constexpr unsigned rows[]{14,7,9,10,0xFFFFFFFFu};
+            *out = {number,rows[id]};
+        } else if (kind == entry && name == "clipIndex") *out = {number,id == 14 ? 0u : 1u};
+        else return false;
+        return true;
+    }
+    std::vector<unsigned> updated;
+    bool Invoke(std::string_view name, MovieValue* out, const MovieValue* arg, unsigned count) {
+        check(kind == list && count == 1);
+        if (name == "GetClipByIndex") {
+            check(arg->id < 5);
+            *out = {clip,arg->id};
+        } else {
+            check(name == "UpdateEntry" && arg->kind == entry);
+            updated.push_back(arg->id);
+        }
+        return true;
+    }
+};
 int main() {
+    MovieValue inventory(MovieValue::list), missing;
+    check(refreshVisible(missing) == 0);
+    check(refreshVisible(inventory) == 2);
+    check(inventory.updated == std::vector<unsigned>{14,7});
     static_assert(rgb(styles[unsigned(Tier::seraph)].color) == 0xFF9AB8);
     static_assert(rgb(styles[unsigned(Tier::pearlescent)].color) == 0x00FFFF);
     // Every tier emitted by beam classification must be convertible to a

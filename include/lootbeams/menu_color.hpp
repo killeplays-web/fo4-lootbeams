@@ -6,6 +6,44 @@
 #include <unordered_map>
 
 namespace lootbeams::menucolor {
+// Scaleform can expose a row index as int, uint or Number. Reject hidden
+// rows (-1 / INT_MAX), fractional indices and non-numeric values.
+template <class Value>
+std::optional<std::uint32_t> rowIndex(const Value& value, std::uint32_t limit) {
+    double n;
+    if (value.IsUInt()) n = value.GetUInt();
+    else if (value.IsInt()) n = value.GetInt();
+    else if (value.IsNumber()) n = value.GetNumber();
+    else return {};
+    if (!(n >= 0 && n < limit) || n != std::floor(n)) return {};
+    return static_cast<std::uint32_t>(n);
+}
+
+// Called on the movie thread with the current list. A filtered/scrolled
+// entry's itemIndex is not its clipIndex. Check both directions before
+// asking the existing renderer to paint it. Never rebuild the data provider.
+template <class Value>
+unsigned refreshVisible(Value& list) {
+    Value capacity, entries;
+    if (!list.IsObject() || !list.GetMember("numListItems",&capacity) ||
+        !list.GetMember("entryList",&entries) || !entries.IsArray()) return 0;
+    const auto count = rowIndex(capacity,129);
+    if (!count || !*count) return 0;
+    const auto size = entries.GetArraySize();
+    unsigned updated = 0;
+    for (std::uint32_t i = 0; i < *count && i < size; ++i) {
+        Value slot(i), clip, visible, index, entry, back;
+        if (!list.Invoke("GetClipByIndex",&clip,&slot,1) || !clip.IsObject() ||
+            !clip.GetMember("visible",&visible) || !visible.IsBoolean() || !visible.GetBoolean() ||
+            !clip.GetMember("itemIndex",&index)) continue;
+        auto item = rowIndex(index,size);
+        if (!item || !entries.GetElement(*item,&entry) || !entry.IsObject() ||
+            !entry.GetMember("clipIndex",&back) || rowIndex(back,*count) != i) continue;
+        if (list.Invoke("UpdateEntry",nullptr,&entry,1)) ++updated;
+    }
+    return updated;
+}
+
 constexpr int unchanged = -1;
 constexpr int rgb(Color color) {
     auto channel = [](float v) { return int(std::clamp(v, 0.f, 1.f) * 255.f + .5f); };

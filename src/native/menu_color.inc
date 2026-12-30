@@ -12,7 +12,9 @@ inline RE::ObjectRefHandle hud;
 inline unsigned hudRevision{};
 inline std::atomic_bool urgent{};
 inline unsigned displayRevision{};
-inline std::array<std::array<unsigned,3>,count> owners{};
+using Owners = std::array<unsigned,3>;
+inline std::array<Owners,count> owners{};
+inline std::array<bool,count> dirty{};
 inline Time::time_point next{};
 inline std::array<Time::time_point,count> nextWarm{};
 inline std::atomic_bool debug{};
@@ -74,6 +76,7 @@ inline void reset() {
     std::lock_guard guard(mutex);
     cache = {};
     owners = {};
+    dirty = {};
     ++displayRevision;
     requests = 1u << pip;  // Build the player's index before the Pip-Boy asks.
     hud = {};
@@ -287,6 +290,46 @@ inline void collect(RE::TESObjectREFR& owner, Index& index, Page page) {
         }
     }
 }
+inline Owners inventoryOwners(RE::ContainerMenu& menu) {
+    const auto source = menu.containerInv.inventoryRef;
+    return {(source ? source : menu.containerRef).get_handle(),0,0};
+}
+inline Owners inventoryOwners(RE::BarterMenu& menu) {
+    return {menu.vendorChestRef.get_handle(),menu.containerRef.get_handle(),menu.vendorActor.get_handle()};
+}
+
+// The first SetEntryText can precede our inventory snapshot. Post one
+// repaint after both indices are published, never while holding mutex:
+// UpdateEntry calls WeaponColor synchronously. Resolve all clips afresh.
+template <class Menu>
+void scheduleRepaint(Menu* menu, Page page) {
+    if (!dirty[page] || !menu || !menu->OnStack() || menu->menuOpening || menu->suppressed) return;
+    if constexpr (std::is_same_v<Menu,RE::BarterMenu>) {
+        if (menu->confirmingTrade) return;
+    }
+    auto tasks = F4SE::GetTaskInterface();
+    if (!tasks) return;
+    dirty[page] = false;
+    tasks->AddUITask([page, expected = owners[page], epoch = generation.load()] {
+        if (!enabled || !active || generation.load() != epoch) return;
+        auto ui = RE::UI::GetSingleton();
+        if (!ui) return;
+        auto current = ui->GetMenu<Menu>();
+        if (!current || !current->OnStack() || current->menuOpening || current->suppressed ||
+            inventoryOwners(*current.get()) != expected || !current->menuObj.IsObject()) return;
+        if constexpr (std::is_same_v<Menu,RE::BarterMenu>) {
+            if (current->confirmingTrade) return;
+        }
+        Scaleform::GFx::Value panel, playerList, otherList;
+        unsigned left = 0, right = 0;
+        if (current->menuObj.GetMember("PlayerInventory_mc",&panel) && panel.IsObject() &&
+            panel.GetMember("PlayerList_mc",&playerList)) left = refreshVisible(playerList);
+        if (current->OnStack() && current->menuObj.GetMember("ContainerList_mc",&otherList))
+            right = refreshVisible(otherList);
+        if (debug.load(std::memory_order_relaxed))
+            REX::INFO("Menu color repaint page {}: {} player, {} other",static_cast<unsigned>(page),left,right);
+    });
+}
 inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) {
     if (!enabled) return;
 
@@ -303,6 +346,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         const bool open = owner != std::array<unsigned,3>{};
         if (owners[page] != owner) {
             owners[page] = owner;
+            dirty[page] = open;
             std::lock_guard guard(mutex);
             cache[page].clear();
             ++displayRevision;
@@ -317,16 +361,8 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
     };
     auto chest = ui.GetMenu<RE::ContainerMenu>();
     auto shop = ui.GetMenu<RE::BarterMenu>();
-    std::array<unsigned,3> transfer{}, trade{};
-    if (chest && chest->OnStack()) {
-        auto source = chest->containerInv.inventoryRef;
-        transfer[0] = (source ? source : chest->containerRef).get_handle();
-    }
-    if (shop && shop->OnStack()) {
-        trade = {shop->vendorChestRef.get_handle(),shop->containerRef.get_handle(),shop->vendorActor.get_handle()};
-    }
-    warm(container,transfer);
-    warm(barter,trade);
+    warm(container, chest && chest->OnStack() ? inventoryOwners(*chest.get()) : Owners{});
+    warm(barter, shop && shop->OnStack() ? inventoryOwners(*shop.get()) : Owners{});
     if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
         if (now >= nextWarm[examine]) {
             request(examine);
@@ -411,10 +447,15 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         if (i == quick && revision != hudRevision) continue;
         if (debug.load(std::memory_order_relaxed))
             REX::INFO("Weapon name colors: page {} indexed {} labels",i,result.entries.size());
-        // The movie repaints visible labels when WeaponColorRevision changes.
-        // ContainerMenuBase::UpdateList can reset selection and scroll position.
-        if (cache[i].entries != result.entries) ++displayRevision;
+        if (cache[i].entries != result.entries) {
+            ++displayRevision;
+            for (Page side : {container,barter}) {
+                if ((i == pip || i == side) && owners[side] != Owners{}) dirty[side] = true;
+            }
+        }
         cache[i] = std::move(result);
     }
+    scheduleRepaint(chest.get(),container);
+    scheduleRepaint(shop.get(),barter);
 }
 } // namespace weaponui
