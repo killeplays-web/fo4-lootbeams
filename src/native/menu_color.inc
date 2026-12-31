@@ -469,7 +469,8 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
         if (i == quick && revision != hudRevision) continue;
         if (debug.load(std::memory_order_relaxed))
             REX::INFO("Weapon name colors: page {} indexed {} labels",i,result.entries.size());
-        if (cache[i].entries != result.entries || cache[i].ranked != result.ranked) {
+        if (cache[i].entries != result.entries || cache[i].ranked != result.ranked ||
+            cache[i].itemStars != result.itemStars || cache[i].effectStars != result.effectStars) {
             ++displayRevision;
             for (Page side : {container,barter}) {
                 if ((i == pip || i == side) && owners[side] != Owners{}) dirty[side] = true;
