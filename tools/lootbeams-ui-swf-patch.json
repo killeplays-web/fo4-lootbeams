@@ -1,0 +1,36 @@
+{
+  "format": "lootbeams-swf-patch-v1",
+  "files": {
+    "ExamineMenu.swf": {
+      "original_size": 160390,
+      "original_sha256": "3620cac9d9be40ed1ba55559327fb9c59061fe6029458a743883ae60de14838d",
+      "patched_size": 160397,
+      "patched_sha256": "b4ba8e37da90d74199c7a0b634fb23622ccc511afa509f488c21fac23312aa48",
+      "operations": [
+        {"offset": 4, "delete": "86", "insert": "8d"},
+        {"offset": 21586, "delete": "78", "insert": "7f"},
+        {"offset": 110437, "delete": "6d", "insert": "74"},
+        {"offset": 110546, "delete": "", "insert": "60b90a4fe70b00"},
+        {"offset": 157323, "delete": "12", "insert": "10"}
+      ]
+    },
+    "ContainerMenu.swf": {
+      "original_size": 124753,
+      "original_sha256": "e375cf4bafa892038c3110d96c4c6774f3a1b94243cee49a05d0aea293c04fbf",
+      "patched_size": 124753,
+      "patched_sha256": "11070534d6d3fa2e4a11282e4251bc35e182ee55a0267a100b6471cb088cc074",
+      "operations": [
+        {"offset": 123270, "delete": "12", "insert": "10"}
+      ]
+    },
+    "BarterMenu.swf": {
+      "original_size": 128784,
+      "original_sha256": "613c11c73530137eb35e88f7d560e265c44291991bb9abdb57850c2253e96bbb",
+      "patched_size": 128784,
+      "patched_sha256": "4ecdbba062202765d35d99a613640eda7f4efc1e2b92d829966c1de631861a34",
+      "operations": [
+        {"offset": 127319, "delete": "12", "insert": "10"}
+      ]
+    }
+  }
+}
