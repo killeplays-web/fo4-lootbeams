@@ -304,6 +304,15 @@
           }
         },
         {
+          "id": "bAvoidFriendlyLocations:LootMidget",
+          "text": "Avoid towns and friendly locations",
+          "help": "Skip towns, shops, inns, bars, known friendly hubs and player-owned settlements. Protected containers do not consume a spawn roll or queued test.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
           "type": "button",
           "text": "Test next container",
           "buttonText": "Queue one test spawn",

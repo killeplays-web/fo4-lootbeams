@@ -245,6 +245,23 @@ inline Billboard billboard(Point delta) {
     const float v = d > .001f ? delta.z/d : 0.f;
     return {{s,-c,0}, {-c*v,-s*v,h}, {c*h,s*h,v}};
 }
+// Friendly hubs that do not consistently carry LocTypeSettlement.
+constexpr bool friendlyHub(std::uint32_t id) {
+    switch (id) {
+    case 0x2CEF:  // Diamond City
+    case 0x22610: // Goodneighbor
+    case 0x2BE8D: // Vault 81
+    case 0x482C2: // Railroad HQ
+    case 0x681AC: // Institute
+    case 0x4852B: // Atom Cats garage
+    case 0xED94E: // Drumlin Diner
+        return true;
+    default: return false;
+    }
+}
+constexpr float burstBodyScale(unsigned percent) {
+    return float(std::clamp(percent, 20u, 100u)) * .01f;
+}
 constexpr float burstDuration = 1.25f;
 struct Spark { Point offset; float scale; };
 inline Spark spark(unsigned i, float age) {

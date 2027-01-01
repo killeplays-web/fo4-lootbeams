@@ -32,7 +32,9 @@ for ctl in cfg["content"] + [c for page in cfg["pages"] for c in page["content"]
         assert val in (0, 1)
     else:
         raise AssertionError(ctl)
-assert len(seen) == 53
+assert len(seen) == 54
+assert "bavoidfriendlylocations:lootmidget" in seen
+assert defaults.getint("LootMidget", "bAvoidFriendlyLocations") == 0
 assert "bdropenemyarmor:deathdrops" in seen
 assert defaults.getint("DeathDrops", "bDropEnemyArmor") == 1
 assert not {"bvaluables:main", "iminvalue:main"} & seen

@@ -4,6 +4,10 @@
 using namespace lootbeams::encounter;
 void expect(bool b) { if (!b) std::abort(); }
 int main() {
+    expect(friendlyHub(0x2BE8D) && friendlyHub(0x22610) && friendlyHub(0x482C2));
+    expect(!friendlyHub(0x24F96) && !friendlyHub(0x5FAA8)); // unclaimed site and cave
+    expect(std::abs(burstBodyScale(65) - .65f) < .001f);
+    expect(burstBodyScale(0) > .19f && burstBodyScale(150) == 1.f);
     TestRollQueue testRolls;
     expect(testRolls.chance(0) == 0 && !testRolls.pending());
     expect(testRolls.enqueue() && testRolls.enqueue());

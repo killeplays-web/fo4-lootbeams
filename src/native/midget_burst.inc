@@ -4,7 +4,7 @@ namespace burst {
 inline unsigned sizePct = 225, durationMs = 2100;
 struct Effect {
     RE::ObjectRefHandle actor;
-    float lift = 0;
+    float bodyScale = 1;
     std::array<visual::Beam, 8> cards{};
     RE::NiPoint3 origin{};
     float age = 0;
@@ -39,14 +39,11 @@ inline void start(RE::Actor& actor, RE::PlayerCharacter& player) {
     }
     auto& effect = *free;
     effect.actor = actor.GetHandle();
-    effect.origin = actor.GetPosition();
-    // The old short flash was centered near the feet, often inside the box.
-    effect.lift = std::clamp(float(actor.refScale) * .86f, 20.f, 90.f);
-    effect.origin.z += effect.lift;
+    effect.bodyScale = encounter::burstBodyScale(actor.refScale);
     effect.age = 0;
     effect.actorID = actor.GetFormID();
     effect.reported = false;
-    effect.cell = player.GetParentCell()->GetFormID();
+    effect.cell = actor.GetParentCell() ? actor.GetParentCell()->GetFormID() : 0;
     if (!effect.cell) return;
     for (auto& card : effect.cards) {
         card.node = visual::clone(source);
@@ -71,17 +68,20 @@ inline void tick(RE::PlayerCharacter& player, float dt) {
         auto parent = effect.cards.front().parent.get();
         auto camera = RE::Main::WorldRootCamera();
         if (!enabled || !parent || !player.GetParentCell() ||
-            player.GetParentCell()->GetFormID() != effect.cell || effect.age * 1000.f >= float(durationMs)) {
+            effect.age * 1000.f >= float(durationMs)) {
             stop(effect);
             continue;
         }
         const float t = effect.age * (1000.f * encounter::burstDuration / float(durationMs));
-        const float size = float(sizePct)*.01f;
+        const float body = effect.bodyScale;
+        const float size = body * (float(sizePct) / 225.f);
         auto actor = effect.actor.get();
-        if (!actor || actor->IsDeleted() || actor->GetFormID() != effect.actorID ||
-            actor->GetParentCell() != player.GetParentCell()) { stop(effect); continue; }
-        effect.origin = actor->GetPosition();
-        effect.origin.z += effect.lift;
+        auto root = actor ? actor->Get3D() : nullptr;
+        if (!actor || actor->IsDeleted() || actor->IsDead(false) || actor->GetFormID() != effect.actorID ||
+            !root || root->parent != parent || !actor->GetParentCell() ||
+            actor->GetParentCell()->GetFormID() != effect.cell) { stop(effect); continue; }
+        effect.origin = root->world.translate;
+        effect.origin.z += 62.f * body;
         effect.age += dt;
         if (!camera) continue;
         const auto eye = camera->world.translate;
@@ -113,7 +113,7 @@ inline void tick(RE::PlayerCharacter& player, float dt) {
                     const float phase = group * 2.39996323f;
                     const float radius = group ? 11.f + 49.f*t : 0.f;
                     const float lift = group ? 25.f*t-10.f : 0.f;
-                    tr.translate = {radius*std::cos(phase)+v.x*14.f,radius*std::sin(phase)+v.y*14.f,lift+v.z*14.f};
+                    tr.translate = {body*(radius*std::cos(phase)+v.x*4.f),body*(radius*std::sin(phase)+v.y*4.f),body*(lift+v.z*4.f)};
                     tr.scale = size*(group ? 1.45f : 3.2f)*(1.f-t/life);
                     tr.rotate.entry[1] = {-u.x,-u.y,-u.z,0};
                     tr.rotate.entry[2] = {v.x,v.y,v.z,0};
@@ -121,9 +121,10 @@ inline void tick(RE::PlayerCharacter& player, float dt) {
                     const auto mote = encounter::spark(group*3 + k-3,t);
                     // Project the expanding ring in camera space so the body
                     // and the container cannot hide the entire opening flash.
-                    float side = mote.offset.x, high = mote.offset.y + mote.offset.z;
-                    tr.translate = {r.x*side+u.x*high+v.x*22.f,r.y*side+u.y*high+v.y*22.f,
-                                    r.z*side+u.z*high+v.z*22.f};
+                    const float spread = .65f * body;
+                    float side = spread*mote.offset.x, high = spread*(mote.offset.y + mote.offset.z);
+                    tr.translate = {r.x*side+u.x*high+v.x*(6.f*body),r.y*side+u.y*high+v.y*(6.f*body),
+                                    r.z*side+u.z*high+v.z*(6.f*body)};
                     tr.scale = size*mote.scale;
                     tr.rotate.entry[1] = {v.x,v.y,v.z,0};
                     tr.rotate.entry[2] = {u.x,u.y,u.z,0};

@@ -1,5 +1,8 @@
 #pragma once
 #include <RE/Fallout.h>
+#include <RE/B/BGSLocation.h>
+#include <RE/B/BGSLocationRefType.h>
+#include <RE/S/SpecialRefData.h>
 #include <RE/T/TESFile.h>
 #include <RE/A/ActorEquipManager.h>
 #include <RE/B/BGSObjectInstance.h>
@@ -42,9 +45,24 @@ inline constexpr std::string_view namePrefix = "Legendary Loot Midget";
 inline std::atomic_bool session{false};
 inline std::atomic_uint64_t epoch{0};
 inline bool enabled = false;
+inline bool debug = false;
+inline bool avoidFriendlyLocations = false;
+
+// The output override belongs to this handle only. Never edit a shared descriptor.
+inline void spatialCue(RE::TESFormID id, RE::NiPoint3 position, RE::TESFormID source) {
+    auto audio = RE::BSAudioManager::GetSingleton();
+    auto sound = RE::TESForm::GetFormByID<RE::BGSSoundDescriptorForm>(id);
+    auto model = RE::TESForm::GetFormByID<RE::BGSSoundOutput>(0xABEF3);
+    RE::BSSoundHandle voice{};
+    if (!audio || !sound || !model || !audio->GetSoundHandle(voice,sound,0.f,0) || !voice.IsValid()) return;
+    voice.SetOutputModel(model);
+    if (!voice.SetPosition(position) || !voice.Play())
+        REX::WARN("Loot Midget spatial sound {:08X} failed at {:08X}",id,source);
+    else if (debug)
+        REX::INFO("Loot Midget sound {:08X} at {:08X}",id,source);
+}
 inline std::array<unsigned, lootbeams::midget::sourceCount> chances{5, 5, 5, 5, 5};
 inline unsigned sizePercent = 20;
-inline bool debug = false;
 inline Clock::time_point nextRegister{}, nextSinkRetry{}, nextCatalogRetry{};
 inline bool catalogWarningIssued=false, deathRegistered=false, resetRegistered=false, quickLootRegistered=false, lockRegistered=false;
 inline std::atomic_uint32_t hudTarget{0};
@@ -1104,6 +1122,7 @@ inline void loadConfig(const settings::Values& values) {
     catalogReady = false;
     burst::enabled = settings::number(values, "lootmidget:bMidgetBurst", 1, 0, 1) != 0;
     REX::INFO("Loot Midget spawn burst: {}", burst::enabled ? "enabled" : "disabled");
+    avoidFriendlyLocations = settings::number(values, "lootmidget:bAvoidFriendlyLocations", 0, 0, 1) != 0;
     enabled = settings::number(values, "lootmidget:bLootMidgets", 0, 0, 1) != 0;
     constexpr std::array<const char*, lootbeams::midget::sourceCount> keys{
         "lootmidget:iChanceDresser", "lootmidget:iChanceAmmo", "lootmidget:iChanceTrash",
@@ -1212,6 +1231,7 @@ inline void tick() {
         const auto key = it->first;
         it = pendingDeaths.erase(it);
         if (!processedDeaths.insert(key).second) continue;
+        spatialCue(0x1CF633, site.origin, site.actor); // FXExplosionLunchboxFanfare, once per death
         dropMidgetPack(site);
     }
 }
@@ -1265,38 +1285,6 @@ inline void tickVoicePitch() {
         ++it;
     }
 }
-// Use vanilla descriptors, with a world output model on the individual
-// handle so even UI-oriented pickup sounds attenuate at the launch point.
-inline void playLaunch(RE::TESObjectREFR& ref) {
-    auto object = ref.GetObjectReference();
-    auto audio = RE::BSAudioManager::GetSingleton();
-    if (!audio || !object) return;
-    auto rating = ::classify(object,ref.extraList.get());
-    const bool fanfare = ::legendary(ref.extraList.get()) || (rating && legendaryTier(rating->tier));
-    RE::BGSSoundDescriptorForm* sound = nullptr;
-    RE::TESFormID fallback = 0x34921; // ITMGenericUpX
-    if (auto gun = object->As<RE::TESObjectWEAP>()) {
-        sound = gun->pickupSound;
-        fallback = 0x34924;
-    } else if (auto armor = object->As<RE::TESObjectARMO>()) {
-        sound = armor->pickupSound;
-        fallback = 0x3491E;
-    } else if (auto ammo = object->As<RE::TESAmmo>()) {
-        sound = ammo->pickupSound;
-        fallback = 0x347DF;
-    }
-    if (fanfare) sound = RE::TESForm::GetFormByID<RE::BGSSoundDescriptorForm>(0x1CF633); // FXExplosionLunchboxFanfare
-    if (!sound) sound = RE::TESForm::GetFormByID<RE::BGSSoundDescriptorForm>(fallback);
-    auto model = RE::TESForm::GetFormByID<RE::BGSSoundOutput>(0xABEF3); // SOMMono03000
-    RE::BSSoundHandle voice{};
-    if (!sound || !model || !audio->GetSoundHandle(voice,sound,0.f,0) || !voice.IsValid()) return;
-    voice.SetOutputModel(model);
-    if (!voice.SetPosition(ref.GetPosition()) || !voice.Play()) {
-        REX::WARN("Loot Midget spatial sound failed for {:08X}",ref.GetFormID());
-    } else if (debug) {
-        REX::INFO("Loot Midget sound {:08X} at {:08X}",sound->GetFormID(),ref.GetFormID());
-    }
-}
 inline void tickLaunches() {
     if (!session) return;
     const auto now = Clock::now();
@@ -1318,7 +1306,7 @@ inline void tickLaunches() {
             it = launches.erase(it);
             continue;
         }
-        // Allow the game's quest to attach the effect before choosing the cue.
+        // Give the legendary quest time to attach the effect before launch.
         if (!blessings.empty() && blessings.front().handle.get_handle() == it->handle.get_handle() &&
             now + 1300ms < it->expires) {
             ++it;
@@ -1331,7 +1319,7 @@ inline void tickLaunches() {
             ++it;
             continue;
         }
-        playLaunch(*ref);
+        spatialCue(0x7FBB2, ref->GetPosition(), ref->GetFormID()); // ITMBottlecapsUpx
         nextReward = now + 210ms;
         REX::INFO("Loot Midget launch {:08X}: {} ({})", it->handle.get_handle(),
                   result == deathdrop::LaunchResult::applied       ? "applied"

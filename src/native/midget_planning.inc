@@ -88,6 +88,33 @@ inline void flushResets() {
     std::erase_if(requested,reset);
     if (debug) REX::INFO("Loot Midget: {} reset sources eligible again", ids.size());
 }
+// Check the source and player separately near location borders. Follow
+// parent locations for nested interiors and guard against cyclic mod data.
+inline bool protectedLocation(RE::BGSLocation* loc) {
+    for (unsigned depth = 0; loc && depth < 16; ++depth, loc = loc->parentLoc) {
+        if (encounter::friendlyHub(loc->GetFormID()) ||
+            loc->HasKeywordID(0x22611) || loc->HasKeywordID(0x395B) || // settlement, store
+            loc->HasKeywordID(0x22612) || loc->HasKeywordID(0x22632)) return true; // inn, bar
+        // A workshop marker alone does not mean the player owns this site.
+        for (const auto& entry : loc->specialRefs) {
+            if (!entry.type || entry.type->GetFormID() != 0x234E9) continue; // WorkshopRefType
+            auto bench = RE::TESForm::GetFormByID<RE::TESObjectREFR>(entry.refData.refID);
+            auto av = RE::ActorValue::GetSingleton();
+            if (bench && av && av->workshopPlayerOwned &&
+                bench->GetActorValue(*av->workshopPlayerOwned) > 0.f) return true;
+        }
+    }
+    return false;
+}
+inline bool suppressedArea(RE::TESObjectREFR& ref, RE::PlayerCharacter& player) {
+    if (!avoidFriendlyLocations) return false;
+    auto source = ref.GetCurrentLocation();
+    auto current = player.GetCurrentLocation();
+    if (protectedLocation(source) || (current != source && protectedLocation(current))) return true;
+    auto cell = ref.GetParentCell();
+    auto location = cell ? cell->GetLocation() : nullptr;
+    return location != source && location != current && protectedLocation(location);
+}
 // False means no roll was consumed and the open HUD target is not ready yet.
 inline bool onContainer(RE::TESFormID id, encounter::Trigger trigger) {
     if (!session || !enabled) return true;
@@ -105,6 +132,10 @@ inline bool onContainer(RE::TESFormID id, encounter::Trigger trigger) {
     if (!encounter::eligible(trigger, isLocked, lock != nullptr)) return false;
     // Lock change notifications are global, including distant scripted changes.
     if (encounter::range(point(ref->GetPosition()), point(player->GetPosition())) > encounter::prepareRange) return false;
+    if (suppressedArea(*ref, *player)) {
+        if (debug) REX::INFO("Loot Midget {:08X}: protected location, no roll", id);
+        return true;
+    }
     auto container = ref->GetObjectReference()->As<RE::TESObjectCONT>();
     const auto model = container->GetModel();
     const auto source = static_cast<unsigned>(midget::sourceFor(model ? model : ""));
@@ -366,6 +397,7 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
             } else if (!publishName(*actor,it->label)) failure = "name rejected";
             else {
                 finish(*actor,player,actor->inSyncAnim ? nullptr : it->weapon);
+                spatialCue(0x1C912E, actor->GetPosition(), it->id); // UILegendaryItem
                 burst::start(*actor,player);
             }
         }
@@ -390,9 +422,9 @@ inline void frame(RE::PlayerCharacter& player, float dt) {
 
     auto& plan = requested.front();
     auto ref = containerRef(plan.id,player);
-    if (!ref || locked(*ref) ||
+    if (!ref || locked(*ref) || suppressedArea(*ref, player) ||
         encounter::range(point(ref->GetPosition()),point(player.GetPosition())) > encounter::prepareRange) {
-        failPlan(plan.id,"source unavailable, locked or too far away");
+        failPlan(plan.id,"source unavailable, protected, locked or too far away");
         requested.erase(requested.begin());
         return;
     }
