@@ -343,7 +343,8 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
         if (auto selected = anchoring::choose(scores, melee)) {
             auto chosen = *selected;
             bool triangle = false;
-            if (!scores[chosen].explicitAnchor) {
+            bool batCenter = anchoring::useBatCenter(scores[chosen], melee);
+            if (!scores[chosen].explicitAnchor && !batCenter) {
                 auto& first = sources[chosen];
                 if (auto point = triangleAnchor(*first.obj, first.point, melee)) {
                     first.point = *point;
@@ -371,6 +372,11 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                             continue;
                         }
                         auto& source = sources[*alt];
+                        if (anchoring::useBatCenter(scores[*alt], melee)) {
+                            chosen = *alt;
+                            batCenter = true;
+                            break;
+                        }
                         if (auto point = triangleAnchor(*source.obj, source.point, melee)) {
                             source.point = *point;
                             chosen = *alt;
@@ -409,13 +415,14 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
             }
             a.valid = true;
             a.meleeAttempt = 0;
-            a.retryMelee = melee && !score.explicitAnchor && !triangle;
+            a.retryMelee = melee && !score.explicitAnchor && !batCenter && !triangle;
             if (a.retryMelee) a.retry = now + std::chrono::milliseconds(anchoring::meleeRetryMS.front());
             if (debugLog && anchorLogs++ < 100) {
                 REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",
                           item.GetFormID(), score.name, score.parent, a.local.x, a.local.y, a.local.z,
                           score.radius,
                           score.explicitAnchor ? " explicit"
+                          : batCenter          ? " bat center"
                           : triangle           ? " triangle"
                                                : " bounds fallback");
             }

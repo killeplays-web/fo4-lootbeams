@@ -90,6 +90,25 @@ int main() {
     check(!explicitName("ReceiverAnchor"));
     check(semantic("ReceiverScope") == -.8f);
 
+    // Recorded BaseballBat:0 bound and attachment names. Keep the chosen
+    // local center through live and deferred mesh availability.
+    const Shape bat{{-.02f, 19.62f, 0.f}, 27.86f, "BaseballBat:0", "BaseballBat", false};
+    std::vector<Shape> batParts{bat, {{0, 38, 0}, 6, "Spike:0", "BaseballBat", false}};
+    check(choose(batParts, true) == 0);
+    check(useBatCenter(bat, true));
+    check(!useBatCenter(bat, false));
+    check(!useBatCenter(batParts[1], true));
+    auto variant = bat;
+    variant.name = "Baseball_Bat";
+    check(useBatCenter(variant, true));
+    variant.name = "BaseballBatGrip:0";
+    check(!useBatCenter(variant, true));
+    variant.name = "WalkingCane:0";
+    check(!useBatCenter(variant, true));
+    batParts.push_back({{}, 0, "LootBeamAnchor", "BaseballBat", true});
+    check(choose(batParts, true) == 2);
+    check(!useBatCenter(batParts[2], true));
+
     // A tire-iron-style melee mesh can name its main shaft "Handle". That
     // name must not be penalized like a firearm grip, while collision geometry
     // remains excluded.

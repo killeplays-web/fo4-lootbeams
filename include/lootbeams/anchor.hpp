@@ -25,6 +25,14 @@ inline bool explicitName(std::string_view s) {
     auto n = normalized(s);
     return n == "lootanchor" || n == "lootbeamanchor" || n == "lbanchor";
 }
+// A round bat has a solid midpoint. Projecting onto the nearest triangle
+// moves the beam to one side, and the wider barrel biases the surface centroid.
+// Match the body shape itself so attachments and explicit markers stay independent.
+inline bool useBatCenter(const Shape& shape, bool melee) {
+    if (!melee || shape.explicitAnchor) return false;
+    const auto name = normalized(shape.name);
+    return name == "baseballbat" || name == "baseballbat0";
+}
 // Collision proxies and transient geometry must never become anchors, even if
 // their bounds happen to contain the center of the visible weapon.
 inline bool excluded(std::string_view s) {
