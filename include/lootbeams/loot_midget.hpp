@@ -156,6 +156,14 @@ constexpr bool standardPowerPiece(std::uint32_t id) {
         if (id == piece) return true; // T-60
     return false;
 }
+// These IDs are fixed Fallout4.esm forms. Reject launcher families only on
+// the actor side, including derived weapons that share the ammo or keyword.
+constexpr bool nuclearLauncher(std::uint32_t weapon, std::uint32_t ammo, bool fatManKeyword) {
+    return weapon == 0xBD56F || weapon == 0x10E689 || ammo == 0xE6B2E || fatManKeyword;
+}
+// Roll once per pack, not per retry or limb. An eligible pack still has to
+// choose armor and win a slot in the appropriate armor pool.
+constexpr bool powerBudget(unsigned roll) { return roll < 10; }
 inline constexpr std::array<unsigned, 3> dropCounts{2, 3, 3};  // legendary, epic, rare
 // Per mod slot: chance of a random mod, and how many candidates compete (best value wins).
 struct ModOdds {

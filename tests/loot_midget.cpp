@@ -3,6 +3,12 @@
 using namespace lootbeams::midget;
 void check(bool ok) { if (!ok) std::abort(); }
 int main() {
+    static_assert(nuclearLauncher(0xBD56F,0,false) && nuclearLauncher(0x10E689,0,false));
+    static_assert(nuclearLauncher(0x1020304,0xE6B2E,false) && nuclearLauncher(42,0,true));
+    static_assert(!nuclearLauncher(0xD1EB0,0,false));
+    unsigned eligible = 0;
+    for (unsigned roll=0;roll<100;++roll) eligible += powerBudget(roll);
+    check(eligible == 10);
     static_assert(standardPowerPiece(0x154AC8) && standardPowerPiece(0x140C42));
     static_assert(!standardPowerPiece(0x249854) && !standardPowerPiece(0x24A401));
     static_assert(!standardPowerPiece(0xFE001801) && !standardPowerPiece(0x3E577));

@@ -62,14 +62,8 @@ inline Plan makePlan(RE::TESFormID id) {
     const auto& group = spawnGroups[randomIndex(static_cast<unsigned>(spawnGroups.size()))];
     if (group.empty()) return plan;
     plan.base = group[randomIndex(static_cast<unsigned>(group.size()))];
-    if (lootbeams::midget::supportsRandomWeapon(plan.base.label)) {
-        const auto rangedCount = static_cast<unsigned>(rangedWeapons.size());
-        const auto meleeCount = static_cast<unsigned>(meleeWeapons.size());
-        const auto total = rangedCount + meleeCount;
-        if (total) {
-            const auto index = randomIndex(total);
-            plan.weapon = index < rangedCount ? rangedWeapons[index] : meleeWeapons[index-rangedCount];
-        }
+    if (lootbeams::midget::supportsRandomWeapon(plan.base.label) && !spawnWeapons.empty()) {
+        plan.weapon = spawnWeapons[randomIndex(static_cast<unsigned>(spawnWeapons.size()))];
     }
     return plan;
 }
@@ -271,7 +265,7 @@ struct SpawnRequest final : RE::NEW_REFR_DATA {
         auto actor = ref ? ref->As<RE::Actor>() : nullptr;
         if (!actor || !actor->IsCreated() || actor == RE::PlayerCharacter::GetSingleton()) return;
         target = sizePercent == 100 ? static_cast<unsigned>(actor->refScale) : sizePercent;
-        if (!actor->IsDead(false) && !RE::PowerArmor::ActorInPowerArmor(*actor) &&
+        if (!actor->IsDead(false) && !RE::PowerArmor::ActorInPowerArmor(*actor) && !inheritedLauncher(*actor) &&
             configureBefore3D(*actor,target)) {
             configuredID = actor->GetFormID();
             return;
@@ -394,7 +388,8 @@ inline void tickSpawns(RE::PlayerCharacter& player, float dt) {
                 reportPending(*it,*actor,reason,expired);
                 if (!expired) { ++it; continue; }
                 failure = reason;
-            } else if (!publishName(*actor,it->label)) failure = "name rejected";
+            } else if (inheritedLauncher(*actor)) failure = "template supplied a nuclear launcher";
+            else if (!publishName(*actor,it->label)) failure = "name rejected";
             else {
                 finish(*actor,player,actor->inSyncAnim ? nullptr : it->weapon);
                 spatialCue(0x1C912E, actor->GetPosition(), it->id); // UILegendaryItem

@@ -6,6 +6,14 @@ void expect(bool b) { if (!b) std::abort(); }
 int main() {
     expect(friendlyHub(0x2BE8D) && friendlyHub(0x22610) && friendlyHub(0x482C2));
     expect(!friendlyHub(0x24F96) && !friendlyHub(0x5FAA8)); // unclaimed site and cave
+    expect(burstDepth(.2f,18.f)==0 && burstDepth(.6f,200.f)>18.f);
+    expect(burstDepth(1.f,30.f)==6.f && burstFootprint(.2f)==.6f);
+    for (unsigned i=0; i<24; ++i) {
+        auto first=spark(i,0);
+        expect(std::hypot(first.offset.x,first.offset.y)>22.f && first.scale>=13.f);
+        expect(spark(i,.7f).scale>=13.f && spark(i,.95f).scale<first.scale);
+        if (i%2) expect(spark(i,.5f).offset.x==first.offset.x);
+    }
     expect(std::abs(burstBodyScale(65) - .65f) < .001f);
     expect(burstBodyScale(0) > .19f && burstBodyScale(150) == 1.f);
     TestRollQueue testRolls;

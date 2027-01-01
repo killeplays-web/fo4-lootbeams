@@ -125,7 +125,7 @@ inline Clock::time_point nextReward{};
 inline std::unordered_map<RE::TESFormID, RE::ObjectRefHandle> midgetHandles;
 inline std::unordered_map<RE::TESFormID, std::uint32_t> pitchedVoiceSoundIDs;
 inline constexpr float voiceFrequencyRatio = 1.20f;
-inline std::vector<RE::TESObjectWEAP*> rangedWeapons;
+inline std::vector<RE::TESObjectWEAP*> spawnWeapons, rangedWeapons;
 inline std::vector<RE::TESObjectWEAP*> epicWeapons;
 inline std::vector<RE::TESObjectWEAP*> rareWeapons;
 inline std::vector<RE::TESObjectWEAP*> meleeWeapons;
@@ -338,8 +338,39 @@ inline void tagMidget(RE::Actor& actor, const std::string& label) {
     }
     if (!publishName(actor,label)) REX::WARN("Loot Midget {:08X}: name pending",id);
 }
+inline bool nuclearWeapon(RE::TESObjectWEAP& weapon, const RE::ExtraDataList* extra = nullptr) {
+    const auto& data = weaponfilter::instance(weapon,extra);
+    if (midget::nuclearLauncher(weapon.GetFormID(), data.ammo ? data.ammo->GetFormID() : 0,
+                               data.keywords && data.keywords->HasKeywordString("WeaponTypeFatman"))) return true;
+    auto* base = &weapon;
+    for (unsigned depth=0; base && depth<8; ++depth) {
+        const auto ammo = base->weaponData.ammo;
+        bool launcher = false;
+        base->ForEachKeyword([&](RE::BGSKeyword* keyword) {
+            if (keyword && (keyword->GetFormID() == 0x22575C || keyword->GetFormID() == 0x1C6BC4 ||
+                            keyword->formEditorID == "WeaponTypeFatman")) launcher = true;
+            return RE::BSContainer::ForEachResult::kContinue;
+        });
+        if (midget::nuclearLauncher(base->GetFormID(),ammo ? ammo->GetFormID() : 0,launcher)) return true;
+        if (!base->weaponTemplate || base->weaponTemplate == base) break;
+        base = base->weaponTemplate;
+    }
+    return false;
+}
+inline bool inheritedLauncher(RE::Actor& actor) {
+    auto list = actor.inventoryList;
+    if (!list) return false;
+    RE::BSAutoReadLock guard(list->rwLock);
+    for (auto& entry : list->data) {
+        auto weapon = entry.object ? entry.object->As<RE::TESObjectWEAP>() : nullptr;
+        if (!weapon) continue;
+        for (auto stack = entry.stackData.get(); stack; stack = stack->nextStack.get())
+            if (stack->GetCount() > 0 && nuclearWeapon(*weapon,stack->extra.get())) return true;
+    }
+    return false;
+}
 inline bool equipMidgetWeapon(RE::Actor& actor, RE::TESObjectWEAP* weapon) {
-    if (!weapon || actor.IsDead(false) || actor.IsDeleted() || actor.IsDisabled()) return false;
+    if (!weapon || nuclearWeapon(*weapon) || actor.IsDead(false) || actor.IsDeleted() || actor.IsDisabled()) return false;
     if (!actor.GetInventoryObjectCount(weapon)) {
         actor.AddObjectToContainer(weapon, nullptr, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);
     }
@@ -439,6 +470,7 @@ inline void buildCatalog() {
     if (catalogReady) return;
     auto data = RE::TESDataHandler::GetSingleton();
     if (!data) return;
+    spawnWeapons.clear();
     rangedWeapons.clear();
     epicWeapons.clear();
     rareWeapons.clear();
@@ -471,6 +503,8 @@ inline void buildCatalog() {
             !weaponfilter::eligible(*weapon, nullptr, true)) {
             continue;
         }
+        if ((weapon->IsMeleeWeapon() || (weapon->IsRangedWeapon() && weapon->weaponData.ammo)) &&
+            !nuclearWeapon(*weapon)) spawnWeapons.push_back(weapon);
         if (weapon->IsMeleeWeapon()) {
             meleeWeapons.push_back(weapon);
             if (debug) REX::INFO("Loot Midget catalog melee {:08X}",weapon->GetFormID());
@@ -490,8 +524,8 @@ inline void buildCatalog() {
         if (!armor || armor->armorTemplate || !ordinary(*armor, distribution) || !droppableArmor(*armor)) continue;
         armorForms.push_back(armor);
         if (debug) REX::INFO("Loot Midget catalog armor {:08X} [{}] value {}",armor->GetFormID(),armor->GetFullName(),armor->armorData.value);
-        // Same value bands the loot beams use for armor.
-        const auto tier = lootbeams::loot::byValue(armor->armorData.value, false).tier;
+        // Same protection and value bands as player-visible armor ratings.
+        const auto tier = ::armorRating(*armor,nullptr,nullptr).tier;
         if (tier == Tier::epic) epicArmor.push_back(armor);
         if (tier == Tier::rare) rareArmor.push_back(armor);
     }
@@ -499,6 +533,8 @@ inline void buildCatalog() {
     REX::INFO("Loot Midget catalog: {} ranged, {} epic, {} rare, {} melee, {} armor",
               rangedWeapons.size(), epicWeapons.size(), rareWeapons.size(), meleeWeapons.size(),
               armorForms.size());
+    REX::INFO("Loot Midget pools: {} spawn weapons, armor {} epic / {} rare",
+              spawnWeapons.size(),epicArmor.size(),rareArmor.size());
 }
 // Give a weapon its default object-template parts (receiver, barrel, ...), as
 // modded weapons often define those, and their attach points, only there.
@@ -716,22 +752,23 @@ inline void tickBlessings() {
 }
 template <class T>
 RE::TESBoundObject* pickFrom(const std::vector<T*>& pool, const std::unordered_set<RE::TESFormID>& used,
-                             const std::vector<RE::BGSMod::Attachment::Mod*>* legendarySlotFor) {
+                             const std::vector<RE::BGSMod::Attachment::Mod*>* legendarySlotFor, bool allowPower = true) {
     for (unsigned attempt = 0; !pool.empty() && attempt < 128; ++attempt) {
         auto item = pool[randomIndex(static_cast<unsigned>(pool.size()))];
         if (!item || used.contains(item->GetFormID())) continue;
+        if (!allowPower && midget::standardPowerPiece(item->GetFormID())) continue;
         if (legendarySlotFor && !hasLegendarySlot(*item, *legendarySlotFor)) continue;
         return item;
     }
     return nullptr;
 }
 // Armor is opt-in for legendary rewards. Never substitute armor for a failed weapon roll.
-inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::TESFormID>& used) {
+inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::TESFormID>& used, bool allowPower) {
     std::array<unsigned, 3> order{0, 1, 2};
     if (tier == 0) {
         if (randomIndex(2)) std::swap(order[0],order[1]);
         if (armorChance && randomIndex(100) < armorChance)
-            if (auto armor = pickFrom(armorForms, used, &legendaryArmorMods)) return armor;
+            if (auto armor = pickFrom(armorForms, used, &legendaryArmorMods, allowPower)) return armor;
     } else std::shuffle(order.begin(), order.end(), randomEngine);
     for (auto category : order) {
         RE::TESBoundObject* item = nullptr;
@@ -742,7 +779,7 @@ inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::
             item = pickFrom(tier == 0 ? meleeWeapons : tier == 1 ? epicMelee : rareMelee, used,
                             tier == 0 ? &legendaryMods : nullptr);
         } else {
-            if (tier) item = pickFrom(tier == 1 ? epicArmor : rareArmor, used, nullptr);
+            if (tier) item = pickFrom(tier == 1 ? epicArmor : rareArmor, used, nullptr, allowPower);
         }
         if (item) return item;
     }
@@ -823,6 +860,7 @@ inline bool dropMidgetPack(const DeathSite& site) {
             if (item.object && item.object->IsWeapon()) used.insert(item.object->GetFormID());
         }
     }
+    bool allowPower = midget::powerBudget(randomIndex(100));
     unsigned scheduled = 0;
     // Exclusions last for this pack only. Never silently replace legendary
     // rolls with lower tiers when a template produces a unique/pre-modded item.
@@ -832,11 +870,11 @@ inline bool dropMidgetPack(const DeathSite& site) {
             RE::TESBoundObject* item = nullptr;
             RE::ExtraDataList* extra = nullptr;
             for (unsigned attempt = 0; attempt < 5; ++attempt) {
-                item = pickDrop(tier, used);
+                item = pickDrop(tier, used, allowPower);
                 // Rare bases with epic upgrade odds can still roll epic after
                 // assembly, even when no unmodified base reaches that band.
                 if (!item && tier == 1) {
-                    item = pickDrop(2, used);
+                    item = pickDrop(2, used, allowPower);
                     if (item && debug) REX::INFO("Loot Midget {:08X}: empty epic pool, upgrading rare base {:08X}",
                                                site.actor,item->GetFormID());
                 }
@@ -852,6 +890,9 @@ inline bool dropMidgetPack(const DeathSite& site) {
                 REX::WARN("Loot Midget {:08X}: no eligible reward for tier {}",site.actor,tier);
                 continue;
             }
+            if (midget::standardPowerPiece(item->GetFormID())) allowPower = false;
+            if (debug) REX::INFO("Loot Midget {:08X}: reward {} tier {} base {:08X} [{}]",
+                                 site.actor,scheduled,tier,item->GetFormID(),item->GetFullName());
             ++scheduled;
             // Read the ammo from the modded instance: a receiver can change it.
             RE::TESAmmo* ammo = nullptr;

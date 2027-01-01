@@ -262,14 +262,23 @@ constexpr bool friendlyHub(std::uint32_t id) {
 constexpr float burstBodyScale(unsigned percent) {
     return float(std::clamp(percent, 20u, 100u)) * .01f;
 }
-constexpr float burstDuration = 1.25f;
+// The duration slider controls the whole animation. Keep a visible footprint
+// on very small actors without lifting the center above their head.
+constexpr float burstDuration = 1.f;
+constexpr float burstFootprint(float body) { return std::clamp(body,.6f,1.f); }
+constexpr float burstDepth(float body, float distance) {
+    return std::min(33.f*burstFootprint(body),std::max(0.f,distance-24.f));
+}
 struct Spark { Point offset; float scale; };
 inline Spark spark(unsigned i, float age) {
     const float t = std::clamp(age / burstDuration, 0.f, 1.f);
-    const float a = i * 2.39996323f;
-    const float r = 10.f + (32 + (i*13)%41)*t*(1.65f-.65f*t);
-    const float h = (int(i%5)-2)*6.f + (56.f+(i*19)%65)*t - 102.f*t*t;
-    const float fade = std::min(1.f, (1.f-t)*1.8f);
-    return {{r*std::cos(a), r*std::sin(a), h}, (5.f+i%5)*fade};
+    // Two alternating rings. Half of the motes relaunch at midlife, while
+    // the others continue their original arcs. No additional scene nodes.
+    const float phase = (i%2 && t >= .5f) ? (t-.5f)*2.f : t;
+    const float a = i*2.39996323f + phase*.42f;
+    const float r = 28.f + (19.f + (i*13)%28)*phase;
+    const float lift = (42.f+(i*19)%35)*phase-56.f*phase*phase;
+    const float fade = std::clamp((1.f-t)*4.f,0.f,1.f);
+    return {{r*std::cos(a), r*std::sin(a)*.8f+lift, 0}, (13.f+i%6)*fade};
 }
 } // namespace lootbeams::encounter
