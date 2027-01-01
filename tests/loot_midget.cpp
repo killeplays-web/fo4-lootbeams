@@ -6,6 +6,9 @@ int main() {
     static_assert(nuclearLauncher(0xBD56F,0,false) && nuclearLauncher(0x10E689,0,false));
     static_assert(nuclearLauncher(0x1020304,0xE6B2E,false) && nuclearLauncher(42,0,true));
     static_assert(!nuclearLauncher(0xD1EB0,0,false));
+    static_assert(rewardFamily(0x1BBCB5) == rewardFamily(0x1BBCB9));
+    static_assert(rewardFamily(0x1BBCBA) == 0x1BBCBA);
+    static_assert(rewardFamily(0x101BBCB9) == 0x101BBCB9);
     unsigned eligible = 0;
     for (unsigned roll=0;roll<100;++roll) eligible += powerBudget(roll);
     check(eligible == 10);

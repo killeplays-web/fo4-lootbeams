@@ -164,6 +164,10 @@ constexpr bool nuclearLauncher(std::uint32_t weapon, std::uint32_t ammo, bool fa
 // Roll once per pack, not per retry or limb. An eligible pack still has to
 // choose armor and win a slot in the appropriate armor pool.
 constexpr bool powerBudget(unsigned roll) { return roll < 10; }
+// Armor_Railroad01 through Armor_Railroad05 are five grades of one coat.
+constexpr std::uint32_t rewardFamily(std::uint32_t form) {
+    return form >= 0x1BBCB5 && form <= 0x1BBCB9 ? 0x1BBCB5 : form;
+}
 inline constexpr std::array<unsigned, 3> dropCounts{2, 3, 3};  // legendary, epic, rare
 // Per mod slot: chance of a random mod, and how many candidates compete (best value wins).
 struct ModOdds {

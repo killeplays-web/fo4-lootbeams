@@ -755,7 +755,8 @@ RE::TESBoundObject* pickFrom(const std::vector<T*>& pool, const std::unordered_s
                              const std::vector<RE::BGSMod::Attachment::Mod*>* legendarySlotFor, bool allowPower = true) {
     for (unsigned attempt = 0; !pool.empty() && attempt < 128; ++attempt) {
         auto item = pool[randomIndex(static_cast<unsigned>(pool.size()))];
-        if (!item || used.contains(item->GetFormID())) continue;
+        if (!item || used.contains(item->GetFormID()) ||
+            used.contains(midget::rewardFamily(item->GetFormID()))) continue;
         if (!allowPower && midget::standardPowerPiece(item->GetFormID())) continue;
         if (legendarySlotFor && !hasLegendarySlot(*item, *legendarySlotFor)) continue;
         return item;
@@ -772,12 +773,16 @@ inline RE::TESBoundObject* pickDrop(unsigned tier, const std::unordered_set<RE::
     } else std::shuffle(order.begin(), order.end(), randomEngine);
     for (auto category : order) {
         RE::TESBoundObject* item = nullptr;
+        // An empty epic gun or melee pool must not redirect every roll to
+        // armor. Keep the chosen category and use epic upgrade odds.
         if (category == 0) {
             item = pickFrom(tier == 0 ? rangedWeapons : tier == 1 ? epicWeapons : rareWeapons, used,
                             tier == 0 ? &legendaryMods : nullptr);
+            if (!item && tier == 1) item = pickFrom(rareWeapons, used, nullptr);
         } else if (category == 1) {
             item = pickFrom(tier == 0 ? meleeWeapons : tier == 1 ? epicMelee : rareMelee, used,
                             tier == 0 ? &legendaryMods : nullptr);
+            if (!item && tier == 1) item = pickFrom(rareMelee, used, nullptr);
         } else {
             if (tier) item = pickFrom(tier == 1 ? epicArmor : rareArmor, used, nullptr, allowPower);
         }
@@ -890,9 +895,10 @@ inline bool dropMidgetPack(const DeathSite& site) {
                 REX::WARN("Loot Midget {:08X}: no eligible reward for tier {}",site.actor,tier);
                 continue;
             }
+            used.insert(midget::rewardFamily(item->GetFormID()));
             if (midget::standardPowerPiece(item->GetFormID())) allowPower = false;
-            if (debug) REX::INFO("Loot Midget {:08X}: reward {} tier {} base {:08X} [{}]",
-                                 site.actor,scheduled,tier,item->GetFormID(),item->GetFullName());
+            if (debug) REX::INFO("Loot Midget {:08X}: reward {} tier {} base {:08X}",
+                                 site.actor,scheduled,tier,item->GetFormID());
             ++scheduled;
             // Read the ammo from the modded instance: a receiver can change it.
             RE::TESAmmo* ammo = nullptr;
