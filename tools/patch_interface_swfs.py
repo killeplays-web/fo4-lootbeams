@@ -2,8 +2,8 @@
 """Apply the LootBeams UI byte patch to matching Fallout 4 interface SWFs.
 
 This distributes only a small patch recipe, not Bethesda's full interface assets.
-Use the matching LootBeams workbench v20 and UI v11 files, or the preceding
-patched versions from this branch. Stock game SWFs have different hashes.
+Use matching LootBeams UI v11, workbench v20 or v21 files, including
+the MWB-compatible HUDMenu. Stock game SWFs have different hashes.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def apply_patch(source: bytes, spec: dict, filename: str) -> bytes:
     # Upgrade the original baseline in memory. Verify every intermediate
     # result before using its byte offsets, and write only the final SWF.
     previous = spec.get("previous")
-    if previous and actual == previous["original_sha256"]:
+    if previous and actual != expected:
         source = apply_patch(source, previous, filename)
         actual = sha256(source)
     if actual != expected:
