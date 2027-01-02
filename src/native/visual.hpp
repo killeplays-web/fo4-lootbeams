@@ -4,7 +4,8 @@
 #include "lootbeams/lod.hpp"
 #include "lootbeams/selection.hpp"
 #include "lootbeams/anchor.hpp"
-#include "lootbeams/surface.hpp"
+#include "lootbeams/melee_mesh.hpp"
+#include <RE/B/BSResourceNiBinaryStream.h>
 #include "lootbeams/pose.hpp"
 #include <cstring>
 #include <atomic>
@@ -17,7 +18,6 @@
 
 namespace lootbeams::visual {
 using Clock = std::chrono::steady_clock;
-inline bool shineCompat = false;
 inline int lodPreset = 1;
 inline unsigned styleRevision = 0;
 inline unsigned maxBeams = 32, maxLights = 4, minTier = 0;
@@ -97,17 +97,17 @@ inline unsigned palette = 0;
 inline float heightPct = 75.f, widthPct = 90.f, haloPct = 100.f, corePct = 100.f, glowPct = 100.f,
              lightPct = 100.f, lightRangePct = 100.f;
 inline constexpr std::array<std::array<Color, 5>, 3> accessibleColors{
-    {{{{0.949020f, 0.949020f, 0.949020f},
+    {{{{1.f, 1.f, 1.f},
        {0.337255f, 0.705882f, 0.913725f},
        {0.901961f, 0.623529f, 0.000000f},
        {0.000000f, 0.447059f, 0.698039f},
        {0.941176f, 0.894118f, 0.258824f}}},
-     {{{0.949020f, 0.949020f, 0.949020f},
+     {{{1.f, 1.f, 1.f},
        {0.337255f, 0.705882f, 0.913725f},
        {0.901961f, 0.623529f, 0.000000f},
        {0.800000f, 0.474510f, 0.654902f},
        {0.941176f, 0.894118f, 0.258824f}}},
-     {{{0.949020f, 0.949020f, 0.949020f},
+     {{{1.f, 1.f, 1.f},
        {0.000000f, 0.619608f, 0.450980f},
        {0.901961f, 0.623529f, 0.000000f},
        {0.835294f, 0.368627f, 0.000000f},
@@ -115,7 +115,10 @@ inline constexpr std::array<std::array<Color, 5>, 3> accessibleColors{
 inline Color rarityColor(unsigned tier) {
     return palette && tier < 5 ? accessibleColors[palette - 1][tier] : styles[tier].color;
 }
+// Physical models 6..20 are reserved for the three legacy palettes.
+inline constexpr unsigned modelCount = styles.size() + 15;
 inline unsigned modelIndex(unsigned tier) {
+    if (tier >= 6) return tier + 15;
     return palette && tier < 5 ? 6 + (palette - 1) * 5 + tier : tier;
 }
 inline void loadConfig(const settings::Values& values) {
@@ -154,10 +157,10 @@ inline void loadConfig(const settings::Values& values) {
     REX::INFO("Settings: height {}, width {}, palette {}, core {}, glow {}, placed {}, follow {}", heightPct,
               widthPct, palette, corePct, glowPct, placedBackend, follow3D);
 }
-inline std::array<RE::NiPointer<RE::NiNode>, 6> models;
+inline std::array<RE::NiPointer<RE::NiNode>, modelCount> models;
 inline unsigned attachLogs = 0, failureLogs = 0, lightLogs = 0;
 
-inline std::array<bool, 6> tried{};
+inline std::array<bool, modelCount> tried{};
 inline RE::NiNode* model(unsigned tier) {
     if (tier >= models.size()) {
         return nullptr;
@@ -189,7 +192,7 @@ inline RE::NiNode* model(unsigned tier) {
                             shader->material->GetType() == RE::BSShaderMaterial::Type::kEffect) {
                             ++effects;
                             // Exact-runtime read-only inspection of BSEffectShaderMaterial
-                            // base texture NiPointer at +0x58, also used by Loot Shine.
+                            // base texture NiPointer at +0x58.
                             auto addr = reinterpret_cast<std::uintptr_t>(shader->material);
                             bool bound = *reinterpret_cast<void* const*>(addr + 0x58) != nullptr;
                             boundTextures += bound;
@@ -323,13 +326,14 @@ struct Placed {
     RE::ObjectRefHandle lateHandle{};
     Clock::time_point lateUntil{};
 };
-inline std::array<std::array<Placed, 8>, 21> placed;
+inline std::array<std::array<Placed, 8>, modelCount> placed;
 inline unsigned placedLogs = 0;
 inline std::array<Placed*, 40> renderList{};
 inline unsigned renderCount = 0;
 struct Recovery {
     unsigned attempts = 0;
-    Clock::time_point expires{};
+    Clock::time_point expires{}, retry{}, healthy{};
+    bool fallback = false;
 };
 inline std::unordered_map<Key, Recovery> recoveries;
 inline void resetLate(Placed& b) {
@@ -369,7 +373,8 @@ inline void initPlaced() {
     }
     unsigned count = 0;
     for (unsigned tier = 0; tier < placed.size(); ++tier) {
-        auto base = data->LookupForm(tier < 6 ? 0x809 + tier : 0x840 + tier - 6, "LootBeams.esp");
+        auto base = data->LookupForm(tier < 6 ? 0x809 + tier :
+                                     tier < 21 ? 0x840 + tier - 6 : 0x9A0 + tier - 21, "LootBeams.esp");
         for (unsigned i = 0; i < placed[tier].size(); ++i) {
             auto ref = data->LookupForm<RE::TESObjectREFR>(
                 tier < 6 ? 0x810 + tier * 8 + i : 0x850 + (tier - 6) * 8 + i, "LootBeams.esp");
@@ -379,7 +384,7 @@ inline void initPlaced() {
             }
         }
     }
-    REX::INFO("Native beam pool: {} / 168 references (requires updated ESP)", count);
+    REX::INFO("Native beam pool: {} / 208 references (requires updated ESP)", count);
 }
 inline void styleBeam(RE::NiAVObject* root, unsigned tier, float phase, lod::Level level, bool dirty,
                       bool materialDirty, float glowScale) {
@@ -494,7 +499,11 @@ inline bool updatePlaced(Placed& b, Key key, unsigned tier, RE::TESObjectREFR& i
     auto loaded = b.ref->Get3D();
     if (loaded && loaded->parent) {
         auto root = loaded;
-        recoveries.erase(key);
+        if (auto it = recoveries.find(key); it != recoveries.end()) {
+            auto& rec = it->second;
+            if (rec.healthy == Clock::time_point{}) rec.healthy = now;
+            if (now - rec.healthy >= std::chrono::seconds(2)) recoveries.erase(it);
+        }
         auto identity = reinterpret_cast<std::uintptr_t>(root);
         bool freshRoot = b.styledRoot != identity;
         if (freshRoot) {
@@ -581,27 +590,20 @@ inline bool updatePlaced(Placed& b, Key key, unsigned tier, RE::TESObjectREFR& i
         if (now - b.assigned <= std::chrono::seconds(3)) {
             return true;
         }
-        // Unattached distant objects are normal; recover only nearby objects
-        // with a loaded weapon in the scene, at most twice per 30s per key.
-        auto near = d < 600.f;
-        auto weaponRoot = item.Get3D();
-        if (near && weaponRoot && weaponRoot->parent) {
-            auto& rec = recoveries[key];
-            if (now >= rec.expires) {
-                rec = {0, now + std::chrono::seconds(30)};
-            }
-            if (rec.attempts < 2) {
-                ++rec.attempts;
-                REX::WARN("Recovering unattached beam {:08X}, attempt {}", b.ref->GetFormID(), rec.attempts);
-                offPlaced(b);
-                return false;
-            }
-        }
-        if (!b.warned) {
-            b.warned = true;
-            REX::WARN("Native beam {:08X} not attached (3D {}, nearby {})", b.ref->GetFormID(),
-                      loaded != nullptr, near);
-        }
+        if (!weapon3D || !weapon3D->parent) return true;
+        auto& rec = recoveries[key];
+        rec.healthy = {};
+        rec.expires = now + std::chrono::seconds(60);
+        ++rec.attempts;
+        rec.fallback = rec.attempts > 2;
+        rec.retry = now + std::chrono::milliseconds(400 * rec.attempts);
+        REX::WARN("Beam target {:08X} pool {:08X} distance {:.0f} 3D {} sameCell {} attempt {} fallback {}",
+                  item.GetFormID(), b.ref->GetFormID(), d, loaded != nullptr,
+                  b.ref->GetParentCell() == cell, rec.attempts, rec.fallback);
+        offPlaced(b);
+        // Prefer another slot while the engine releases this reference.
+        b.available = now + std::chrono::seconds(2);
+        return false;
     }
     return true;
 }
@@ -699,7 +701,6 @@ inline void setLight(Light& l, Key key, unsigned tier, RE::TESObjectREFR& item, 
         return;
     }
     pos.z += 7;
-    // Exact AE address-library ID previously used in sibling Loot Shine.
     // No renderer memory writes or hard-coded NiLight field offsets.
     using Move = void (*)(RE::TESObjectREFR*, std::uint32_t*, RE::TESObjectCELL*, RE::TESWorldSpace*,
                           RE::NiPoint3*, RE::NiPoint3*);
@@ -779,7 +780,7 @@ inline bool place(Beam& b, RE::NiAVObject& root, RE::TESObjectREFR& item, RE::Ni
     }
     if (b.root.get() != &root || b.parent.get() != parent || !b.node || b.node->parent != parent) {
         detach(b);
-        b.node = clone(model(b.tier));
+        b.node = clone(model(modelIndex(b.tier)));
         if (!b.node) {
             if (failureLogs++ < 20) {
                 REX::WARN("Beam clone failed tier {}", b.tier);
@@ -883,6 +884,7 @@ template <class Snapshot> void tick(const std::vector<Snapshot>& snaps, float dt
     phase = std::fmod(phase + dt, 1000.f);
 
     std::array<Sample, maxCandidates> storage{};
+    meleeProbeAvailable = true;
     auto samples = collectSamples(snaps, storage, camera->world.translate, now);
     FrameIndex index(samples);
     updateBeams(samples, index, *camera, now, phase, dt);
@@ -899,3 +901,4 @@ template <class Snapshot> void tick(const std::vector<Snapshot>& snaps, float dt
     }
 }
 } // namespace lootbeams::visual
+

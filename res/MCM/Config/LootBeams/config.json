@@ -20,6 +20,15 @@
       }
     },
     {
+      "id": "bWeaponNameColors:Main",
+      "text": "Weapon rarity colors",
+      "help": "Color weapon names in the optional B21 MultiStars Test 4 menu patch. Uses the active beam palette. Ambiguous names keep their menu color.",
+      "type": "switcher",
+      "valueOptions": {
+        "sourceType": "ModSettingBool"
+      }
+    },
+    {
       "id": "iHeightPercent:Main",
       "text": "Beam height (%)",
       "help": "Adjust beam height. Default 75%.",
@@ -110,7 +119,7 @@
     {
       "id": "iMinimumRarity:Main",
       "text": "Minimum rarity",
-      "help": "Lowest displayed rarity.",
+      "help": "Minimum gear and ammo rarity. Collectibles and aid have their own switches.",
       "type": "stepper",
       "valueOptions": {
         "sourceType": "ModSettingInt",
@@ -254,7 +263,16 @@
         {
           "id": "bDropEnemyWeapons:DeathDrops",
           "text": "Enemy weapon drops (experimental)",
-          "help": "Move eligible weapons from defeated enemies into the world. Test on a separate save.",
+          "help": "Drop eligible enemy weapons one at a time. Linked weapons can be taken from the ground or the body. Enables the armor option below.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bDropEnemyArmor:DeathDrops",
+          "text": "Enable Armor Drops",
+          "help": "Also drop eligible legendary armor when Enemy weapon drops is enabled. Excludes power armor. Loot Midget rewards are unchanged.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
@@ -271,6 +289,243 @@
             "max": 20,
             "step": 1
           }
+        },
+        {
+          "type": "section",
+          "text": "Loot Midgets (experimental)"
+        },
+        {
+          "id": "bLootMidgets:LootMidget",
+          "text": "Enable Loot Midgets",
+          "help": "Spawn a hostile Loot Midget near an eligible container when QuickLoot appears or its lock is opened. No item pickup required.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bAvoidFriendlyLocations:LootMidget",
+          "text": "Avoid towns and friendly locations",
+          "help": "Skip towns, shops, inns, bars, known friendly hubs and player-owned settlements. Protected containers do not consume a spawn roll or queued test.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "type": "button",
+          "text": "Test next container",
+          "buttonText": "Queue one test spawn",
+          "help": "Requires Loot Midgets enabled. Arms one guaranteed 100% roll for the next eligible, unused container and queues one Loot Midget spawn. Does not change normal category chances. Existing safe-placement checks still apply.",
+          "action": {
+            "type": "CallExternalFunction",
+            "plugin": "LootBeams",
+            "function": "QueueMidgetTest",
+            "params": []
+          }
+        },
+        {
+          "id": "iChanceDresser:LootMidget",
+          "text": "Dressers, desks and cabinets (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceAmmo:LootMidget",
+          "text": "Ammo boxes (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceTrash:LootMidget",
+          "text": "Trash cans and dumpsters (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceMailbox:LootMidget",
+          "text": "Mailboxes (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iChanceOther:LootMidget",
+          "text": "Other containers (%)",
+          "help": "Roll once when QuickLoot appears or the container is unlocked. Saved until the container resets. Set to 0 to disable this category.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "bMidgetBurst:LootMidget",
+          "text": "Golden spawn burst",
+          "help": "Show a brief flash, dust and golden sparks when a Loot Midget appears. Independent of beam particles.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "iLootMidgetSize:LootMidget",
+          "text": "New Loot Midget size (%)",
+          "help": "Applies to new spawns only. Choose 100 to leave actor scale and physics alone. Very small sizes may cause movement issues.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 20,
+            "max": 100,
+            "step": 5
+          }
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Midget rewards & FX",
+      "content": [
+        {
+          "id": "iLegendaryDrops:LootMidget",
+          "text": "Legendary rewards",
+          "help": "Roll an ordinary weapon with a random compatible effect for each slot.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iLegendaryArmor:LootMidget",
+          "text": "Legendary armor chance (%)",
+          "help": "Allow ordinary armor with a random armor effect instead of a weapon. Zero reserves every legendary slot for weapons.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 100,
+            "step": 1
+          }
+        },
+        {
+          "id": "iEpicDrops:LootMidget",
+          "text": "Epic pool rolls",
+          "help": "Skip the roll if the ordinary epic pool is empty.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iRareDrops:LootMidget",
+          "text": "Rare pool rolls",
+          "help": "Roll from ordinary rare weapons and armor.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iAmmoDrops:LootMidget",
+          "text": "Ammo stacks",
+          "help": "Prefer ammunition for the rolled weapons.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 5,
+            "step": 1
+          }
+        },
+        {
+          "id": "iDropForce:LootMidget",
+          "text": "Toss strength",
+          "help": "Zero disables the toss and spin.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 20,
+            "step": 1
+          }
+        },
+        {
+          "id": "iDropSpin:LootMidget",
+          "text": "Spin limit (rad/s)",
+          "help": "Maximum added rotation on eligible physics bodies. Zero disables spin.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 0,
+            "max": 12,
+            "step": 1
+          }
+        },
+        {
+          "id": "iBurstSize:LootMidget",
+          "text": "Spawn particle size (%)",
+          "help": "Scale the individual motes and flash.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 50,
+            "max": 400,
+            "step": 25
+          }
+        },
+        {
+          "id": "iBurstTime:LootMidget",
+          "text": "Spawn burst duration (ms)",
+          "help": "Duration of the particle burst around each new midget.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 500,
+            "max": 4000,
+            "step": 100
+          }
+        }
+      ]
+    },
+    {
+      "pageDisplayName": "Loot filters",
+      "content": [
+        {
+          "type": "section",
+          "text": "Gear and ammunition"
         },
         {
           "id": "bArmor:Main",
@@ -291,24 +546,102 @@
           }
         },
         {
-          "id": "bValuables:Main",
-          "text": "Valuable miscellaneous items",
-          "help": "Show loose miscellaneous items at or above the minimum base value.",
+          "type": "section",
+          "text": "Collectibles"
+        },
+        {
+          "id": "bMagazines:Main",
+          "text": "Magazines and comics",
+          "help": "Cyan beams for perk magazines, catalogs and comics.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"
           }
         },
         {
-          "id": "iMinValue:Main",
-          "text": "Minimum value in caps",
-          "help": "Only affects valuable miscellaneous items.",
+          "id": "bBobbleheads:Main",
+          "text": "Bobbleheads",
+          "help": "Cyan beams for bobbleheads, including custom sets.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bRecipes:Main",
+          "text": "Recipes and schematics",
+          "help": "Cyan beams for recipes, brewing tapes and schematics.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bOtherCollectibles:Main",
+          "text": "Other collectibles",
+          "help": "Cyan beams for game tapes, tagged collectibles and sCollectibles entries.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "type": "section",
+          "text": "Aid"
+        },
+        {
+          "id": "bMedicine:Main",
+          "text": "Stimpaks and medicine",
+          "help": "Health red for Stimpaks, RadAway and other recognized remedies.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bFood:Main",
+          "text": "Food and drinks",
+          "help": "Health red for food, water and drinks.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "id": "bDrugs:Main",
+          "text": "Drugs and chems",
+          "help": "Deep crimson for chems such as Jet and Psycho.",
+          "type": "switcher",
+          "valueOptions": {
+            "sourceType": "ModSettingBool"
+          }
+        },
+        {
+          "type": "section",
+          "text": "Legendary rolls"
+        },
+        {
+          "id": "iSeraphPercent:Main",
+          "text": "Seraph bonus (%)",
+          "help": "Pink at this percentage above base weapon damage or armor protection.",
           "type": "slider",
           "valueOptions": {
             "sourceType": "ModSettingInt",
-            "min": 10,
-            "max": 2000,
-            "step": 10
+            "min": 1,
+            "max": 199,
+            "step": 1
+          }
+        },
+        {
+          "id": "iPearlPercent:Main",
+          "text": "Pearlescent bonus (%)",
+          "help": "Bright cyan at this bonus. Always at least one percentage point above Seraph.",
+          "type": "slider",
+          "valueOptions": {
+            "sourceType": "ModSettingInt",
+            "min": 2,
+            "max": 200,
+            "step": 1
           }
         },
         {
@@ -324,15 +657,6 @@
           "id": "bLegendarySound:Main",
           "text": "Legendary drop sound",
           "help": "Play the item pickup sound once for a new legendary drop when a sound is available.",
-          "type": "switcher",
-          "valueOptions": {
-            "sourceType": "ModSettingBool"
-          }
-        },
-        {
-          "id": "bLootShine:Main",
-          "text": "Loot Shine compatibility",
-          "help": "If LootShine is loaded, leave legendary lighting and sound to it. Beams remain visible.",
           "type": "switcher",
           "valueOptions": {
             "sourceType": "ModSettingBool"

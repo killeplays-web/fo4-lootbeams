@@ -40,6 +40,43 @@ inline Vec3 closestTriangle(Vec3 p, Vec3 a, Vec3 b, Vec3 c) {
     float inv = 1.f / (va + vb + vc);
     return a + ab * (vb * inv) + ac * (vc * inv);
 }
+// Area-weighted centroid of the actual triangle surface. This remains tied to
+// occupied geometry when a mesh's bounding sphere is offset or its shape is concave.
+inline std::optional<Vec3> surfaceCentroid(std::span<const Vec3> vertices,
+                                           std::span<const std::uint16_t> indices) {
+    if (indices.empty() || indices.size() % 3) {
+        return {};
+    }
+    double totalArea = 0.0, sumX = 0.0, sumY = 0.0, sumZ = 0.0;
+    for (std::size_t i = 0; i < indices.size(); i += 3) {
+        if (indices[i] >= vertices.size() || indices[i + 1] >= vertices.size() ||
+            indices[i + 2] >= vertices.size()) {
+            return {};
+        }
+        auto a = vertices[indices[i]], b = vertices[indices[i + 1]], c = vertices[indices[i + 2]];
+        if (!finite(a) || !finite(b) || !finite(c)) {
+            return {};
+        }
+        float doubleArea = length(cross(b - a, c - a));
+        if (!std::isfinite(doubleArea)) {
+            return {};
+        }
+        if (doubleArea < 1e-5f) {
+            continue;
+        }
+        const double area = 0.5 * static_cast<double>(doubleArea);
+        sumX += (static_cast<double>(a.x) + b.x + c.x) * (area / 3.0);
+        sumY += (static_cast<double>(a.y) + b.y + c.y) * (area / 3.0);
+        sumZ += (static_cast<double>(a.z) + b.z + c.z) * (area / 3.0);
+        totalArea += area;
+    }
+    if (!std::isfinite(totalArea) || totalArea <= 1e-8) {
+        return {};
+    }
+    Vec3 result{static_cast<float>(sumX / totalArea), static_cast<float>(sumY / totalArea),
+                static_cast<float>(sumZ / totalArea)};
+    return finite(result) ? std::optional<Vec3>(result) : std::nullopt;
+}
 inline std::optional<Vec3> surfacePoint(std::span<const Vec3> vertices,
                                         std::span<const std::uint16_t> indices, Vec3 target) {
     if (!finite(target) || indices.size() % 3) {

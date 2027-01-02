@@ -1,5 +1,5 @@
 // Older saves can contain live effects. Only retire effects belonging to our ESP.
-inline std::array<RE::BGSArtObject*, 21> artBases{};
+inline std::array<RE::BGSArtObject*, modelCount> artBases{};
 inline std::uintptr_t artVtable = 0;
 inline bool artABI = false;
 inline bool isArtEffect(const RE::BSTempEffect* effect) {

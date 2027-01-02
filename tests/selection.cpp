@@ -49,7 +49,7 @@ int main() {
                                                  {2, Tier::rare, 850},
                                                  {0, Tier::common, 0},
                                                  {4, Tier::rare, -1},
-                                                 {5, static_cast<Tier>(10), 0}}}) {
+                                                 {5, static_cast<Tier>(styles.size()), 0}}}) {
         plan.add(c, 0, 850);
     }
     check(plan.select(64).empty());

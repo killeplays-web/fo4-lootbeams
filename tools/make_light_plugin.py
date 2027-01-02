@@ -12,12 +12,15 @@ LIGHT, CELL, REF = 0x800, 0x801, 0x802
 BEAM_BASE = 0x809
 BEAM_REF = 0x810
 SLOTS_PER_TIER = 8
-MODEL_COUNT = 21
+MODEL_COUNT = 26
 EXTRA_BASE = 0x840
 EXTRA_REF = 0x850
 
 
 def base_id(tier):
+    # Keep the original 21 bases and all persistent references at their saved IDs.
+    if tier >= 21:
+        return 0x9A0 + tier - 21
     return BEAM_BASE + tier if tier < 6 else EXTRA_BASE + tier - 6
 
 
@@ -42,7 +45,7 @@ def light_ref(i):
 
 
 ART_BASE = 0x980
-NEXT_ID = ART_BASE + MODEL_COUNT
+NEXT_ID = max(ART_BASE + MODEL_COUNT, base_id(MODEL_COUNT - 1) + 1)
 assert EXTRA_LIGHT + (LIGHT_COUNT - 4) * 2 <= ART_BASE
 assert EXTRA_REF + (MODEL_COUNT - 6) * SLOTS_PER_TIER <= EXTRA_LIGHT
 
@@ -341,7 +344,7 @@ def main():
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "wb") as f:
         f.write(data)
-    print("64 lights, 168 native beam references and 21 ARTO records; ESL-flagged ESP validated")
+    print("64 lights, 208 native beam references and 26 ARTO records; ESL-flagged ESP validated")
 
 
 if __name__ == "__main__":

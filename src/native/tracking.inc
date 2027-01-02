@@ -31,6 +31,13 @@ struct Events final : RE::BSTEventSink<RE::TESObjectLoadedEvent>,
     }
     RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent& e,
                                           RE::BSTEventSource<RE::TESContainerChangedEvent>*) override {
+        if (e.oldContainerFormID && e.newContainerFormID) {
+            deathdrop::recordChange({e.oldContainerFormID, e.baseObjectFormID, false, 0, e.itemCount, e.uniqueID});
+            deathdrop::recordChange({e.newContainerFormID, e.baseObjectFormID, false, 0, e.itemCount, e.uniqueID});
+        }
+        if (e.oldContainerFormID && !e.newContainerFormID) {
+            deathdrop::recordChange({e.oldContainerFormID, e.baseObjectFormID, false, e.referenceFormID, e.itemCount, e.uniqueID});
+        }
         queue({e.referenceFormID, e.newContainerFormID != 0,
                e.oldContainerFormID != 0 && !e.newContainerFormID});
         return RE::BSEventNotifyControl::kContinue;

@@ -27,7 +27,7 @@ inline bool copyAnchorBuffers(RE::BSGeometry* g, std::uint8_t* vertices, std::si
     return false;
 #endif
 }
-inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoint3 target) {
+inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoint3 target, bool melee) {
     auto tri = obj.IsTriShape();
     if (!tri || tri->skinInstance || !tri->rendererData || !tri->numVertices || !tri->numTriangles ||
         tri->numTriangles > 100000) {
@@ -55,7 +55,6 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoi
     }
     std::vector<Vec3> vertices;
     vertices.reserve(tri->numVertices);
-    auto bound = tri->modelBound;
     for (unsigned i = 0; i < tri->numVertices; ++i) {
         auto src = bytes.data() + std::size_t(i) * stride;
         Vec3 p{};
@@ -68,14 +67,21 @@ inline std::optional<RE::NiPoint3> triangleAnchor(RE::NiAVObject& obj, RE::NiPoi
             std::memcpy(h, src, 6);
             p = {anchoring::halfPosition(h[0]), anchoring::halfPosition(h[1]), anchoring::halfPosition(h[2])};
         }
-        // Reject inconsistent layouts and malformed or stale buffers.
-        if (!finite(p) ||
-            length(p - Vec3{bound.center.x, bound.center.y, bound.center.z}) > bound.fRadius * 1.25f + 2.f) {
+        // Do not reject vertices against modelBound: some concave/asymmetric
+        // weapon meshes have bounds that do not enclose their actual triangles
+        // tightly. Validate finite, plausible local coordinates instead.
+        constexpr float maxLocalCoordinate = 8192.f;
+        if (!finite(p) || std::abs(p.x) > maxLocalCoordinate ||
+            std::abs(p.y) > maxLocalCoordinate || std::abs(p.z) > maxLocalCoordinate) {
             return {};
         }
         vertices.push_back(p);
     }
-    auto point = anchoring::surfacePoint(vertices, indices, {target.x, target.y, target.z});
+    // For melee tools, modelBound.center can land in empty space for concave
+    // or strongly asymmetric geometry. Project the actual surface centroid
+    // back onto its triangles. Preserve the established firearm target.
+    auto point = melee ? anchoring::meleeSurface(vertices,indices)
+                       : anchoring::surfacePoint(vertices,indices,{target.x,target.y,target.z});
     if (!point) {
         return {};
     }
@@ -89,11 +95,15 @@ struct AnchorState {
     std::vector<unsigned> path;
     RE::NiPoint3 local{}, rootLocal{};
     bool valid = false, fallbackValid = false;
+    unsigned meleeAttempt = 0;
+    bool retryMelee = false;
     Clock::time_point nextMismatch{};
     Clock::time_point last{}, retry{};
 };
 inline std::unordered_map<Key, AnchorState> weaponAnchors;
 inline unsigned anchorLogs = 0, boundAuditLogs = 0;
+inline bool meleeProbeAvailable = false;
+inline unsigned meleeProbeLogs = 0;
 inline bool validTransform(const RE::NiTransform& t) {
     if (!finite({t.translate.x, t.translate.y, t.translate.z}) || !std::isfinite(t.scale) ||
         std::abs(t.scale) < .001f || std::abs(t.scale) > 1000.f) {
@@ -164,6 +174,59 @@ inline std::string anchorName(RE::NiAVObject& obj) {
     auto n = obj.name.c_str();
     return n ? std::string(n) : std::string{};
 }
+// Synchronous game-task fallback only. No file IO or parsing in the late render hook.
+// A placed reference reads its model at most once per stable attachment, and the
+// entire task permits only one deferred probe across all nearby melee weapons.
+inline std::optional<RE::NiPoint3> modelSurface(RE::TESObjectWEAP& weapon, RE::NiAVObject& obj) {
+    auto tri = obj.IsTriShape();
+    if (!tri || tri->skinInstance || tri->vertexDesc.HasFlag(RE::BSGraphics::Vertex::VF_SKINNED) ||
+        !tri->numVertices || !tri->numTriangles) return {};
+    std::string path;
+    auto current = &weapon;
+    for (unsigned i=0; current && i<8; ++i) {
+        auto model = current->GetModel();
+        if (model && *model) {
+            path = anchoring::meshPath(model);
+            break;
+        }
+        if (current->weaponTemplate == current) break;
+        current = current->weaponTemplate;
+    }
+    auto name = anchorName(obj);
+    if (path.empty() || name.empty()) return {};
+    auto bound = tri->modelBound;
+    const anchoring::MeshIdentity live{name,{bound.center.x,bound.center.y,bound.center.z},
+        bound.fRadius,tri->numVertices,tri->numTriangles};
+    RE::BSResourceNiBinaryStream input(path.c_str());
+    if (!input || !input.stream) return {};
+    const auto size = input.stream->totalSize;
+    if (!size || size > anchoring::maxMeshBytes) return {};
+    std::vector<std::uint8_t> data(size);
+    if (input.DoRead(data.data(),size) != size) return {};
+    auto point = anchoring::nifMeleeAnchor(data,live);
+    if (!point) return {};
+    return RE::NiPoint3{point->x,point->y,point->z};
+}
+inline void refineMelee(AnchorState& a, RE::TESObjectWEAP& weapon, RE::NiAVObject& obj,
+                        Clock::time_point now) {
+    if (!a.retryMelee || now < a.retry || !meleeProbeAvailable) return;
+    meleeProbeAvailable = false;
+    auto point = triangleAnchor(obj,a.local,true);
+    const bool fromCPU = point.has_value();
+    if (!point && a.meleeAttempt == 0) point = modelSurface(weapon,obj);
+    ++a.meleeAttempt;
+    if (point) {
+        a.local = *point;
+        a.nextMismatch = {};
+    }
+    a.retryMelee = !point && a.meleeAttempt < anchoring::meleeRetryMS.size();
+    if (a.retryMelee) a.retry = now + std::chrono::milliseconds(anchoring::meleeRetryMS[a.meleeAttempt]);
+    if (!a.retryMelee && debugLog && meleeProbeLogs++ < 100) {
+        REX::INFO("Melee anchor {:08X}: '{}' {} after {} probes, local ({:.2f},{:.2f},{:.2f})",
+                  a.formID,anchorName(obj),fromCPU ? "live triangles" : point ? "NIF triangles" : "bounds retained",
+                  a.meleeAttempt,a.local.x,a.local.y,a.local.z);
+    }
+}
 inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREFR& item,
                                  RE::NiPointer<RE::NiAVObject>& mesh) {
     auto& a = weaponAnchors[key];
@@ -179,9 +242,15 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
         a.formID = item.GetFormID();
     }
     a.last = now;
+    auto base = item.GetObjectReference();
+    auto weapon = base ? base->As<RE::TESObjectWEAP>() : nullptr;
+    const bool melee = weapon && (weapon->IsMeleeWeapon() ||
+        (!weapon->IsThrownWeapon() && weapon->HasKeywordString("WeaponTypeUnarmed")));
     if (a.valid) {
         auto obj = resolveAnchor(root, a.path);
-        if (obj && reinterpret_cast<std::uintptr_t>(obj) == a.shapeID) {
+        if (obj && reinterpret_cast<std::uintptr_t>(obj) == a.shapeID &&
+            (!melee || !obj->GetAppCulled() || !a.retryMelee)) {
+            if (melee && a.retryMelee) refineMelee(a,*weapon,*obj,now);
             if (auto p = meshWorldPoint(*obj, a.local)) {
                 mesh.reset(obj);
                 if (now >= a.nextMismatch) {
@@ -226,13 +295,17 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
         unsigned budget = 256;
 
         auto visit = [&](auto&& self, RE::NiAVObject* obj, const std::string& parent,
-                         unsigned depth) -> void {
+                         bool excludedParent, unsigned depth) -> void {
             if (!obj || !budget || depth > 12) {
                 return;
             }
             --budget;
             const auto name = anchorName(*obj);
             const bool explicitAnchor = anchoring::explicitName(name);
+            const bool excludedNode = excludedParent || anchoring::excluded(name);
+            if (excludedNode) {
+                return;
+            }
             if (obj->GetAppCulled() && !explicitAnchor) {
                 return;
             }
@@ -253,40 +326,41 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                     }
                 }
             }
-            // Don't propagate the name of the entire gun to all accessories.
-            std::string context = depth > 0 && anchoring::semantic(name) != 0.f ? name : parent;
+            // Propagate only positive core-part names to their child geometry.
+            std::string context = anchoring::semantic(name, melee) > 0.f ? name : parent;
             if (auto node = obj->IsNode()) {
                 unsigned ordinal = 0;
                 for (auto& child : node->children) {
                     if (child) {
                         path.push_back(ordinal++);
-                        self(self, child.get(), context, depth + 1);
+                        self(self, child.get(), context, excludedNode, depth + 1);
                         path.pop_back();
                     }
                 }
             }
         };
-        visit(visit, &root, "", 0);
-        if (auto selected = anchoring::choose(scores)) {
+        visit(visit, &root, "", false, 0);
+        if (auto selected = anchoring::choose(scores, melee)) {
             auto chosen = *selected;
             bool triangle = false;
-            if (!scores[chosen].explicitAnchor) {
+            bool batCenter = anchoring::useBatCenter(scores[chosen], melee);
+            if (!scores[chosen].explicitAnchor && !batCenter) {
                 auto& first = sources[chosen];
-                if (auto point = triangleAnchor(*first.obj, first.point)) {
+                if (auto point = triangleAnchor(*first.obj, first.point, melee)) {
                     first.point = *point;
                     triangle = true;
                 }
                 // Try up to two nearby, similarly meaningful body meshes.
                 // Avoid selecting a scope or barrel simply because it has CPU data.
-                auto meaning = [](const anchoring::Shape& s) {
-                    auto m = anchoring::semantic(s.name);
-                    return m == 0.f ? anchoring::semantic(s.parent) * .75f : m;
+                auto meaning = [&](const anchoring::Shape& s) {
+                    auto m = anchoring::semantic(s.name, melee);
+                    return m == 0.f ? anchoring::semantic(s.parent, melee) * .75f : m;
                 };
                 if (!triangle) {
                     auto alternatives = scores;
                     alternatives[chosen].radius = 0;
                     for (unsigned attempt = 0; !triangle && attempt < 2; ++attempt) {
-                        auto alt = anchoring::choose(alternatives);
+                        auto alt = anchoring::choose(alternatives, melee);
                         if (!alt) {
                             break;
                         }
@@ -298,7 +372,12 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                             continue;
                         }
                         auto& source = sources[*alt];
-                        if (auto point = triangleAnchor(*source.obj, source.point)) {
+                        if (anchoring::useBatCenter(scores[*alt], melee)) {
+                            chosen = *alt;
+                            batCenter = true;
+                            break;
+                        }
+                        if (auto point = triangleAnchor(*source.obj, source.point, melee)) {
                             source.point = *point;
                             chosen = *alt;
                             triangle = true;
@@ -335,11 +414,15 @@ inline RE::NiPoint3 weaponAnchor(Key key, RE::NiAVObject& root, RE::TESObjectREF
                 a.fallbackValid = true;
             }
             a.valid = true;
+            a.meleeAttempt = 0;
+            a.retryMelee = melee && !score.explicitAnchor && !batCenter && !triangle;
+            if (a.retryMelee) a.retry = now + std::chrono::milliseconds(anchoring::meleeRetryMS.front());
             if (debugLog && anchorLogs++ < 100) {
                 REX::INFO("Mesh anchor {:08X}: '{}' parent '{}' local ({:.2f},{:.2f},{:.2f}) radius {:.2f}{}",
                           item.GetFormID(), score.name, score.parent, a.local.x, a.local.y, a.local.z,
                           score.radius,
                           score.explicitAnchor ? " explicit"
+                          : batCenter          ? " bat center"
                           : triangle           ? " triangle"
                                                : " bounds fallback");
             }

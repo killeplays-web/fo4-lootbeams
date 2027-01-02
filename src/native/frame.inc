@@ -106,7 +106,15 @@ void updateBeams(std::span<Sample> samples, const FrameIndex& index, Camera& cam
         const auto key = sample.key;
         const auto tier = static_cast<unsigned>(sample.tier);
         const auto time = phase + float(key % 101) * .1f;
-        if (sample.group) {
+        auto recovery = recoveries.find(key);
+        bool fallback = false;
+        if (sample.group && recovery != recoveries.end()) {
+            auto& rec = recovery->second;
+            rec.expires = now + std::chrono::seconds(60);
+            if (now < rec.retry) continue;
+            fallback = rec.fallback;
+        }
+        if (sample.group && !fallback) {
             auto& group = placed[*sample.group];
             auto slot = sample.beam;
             if (!slot) {
@@ -128,7 +136,7 @@ void updateBeams(std::span<Sample> samples, const FrameIndex& index, Camera& cam
             if (slot->lateBeam && renderCount < renderList.size()) {
                 renderList[renderCount++] = slot;
             }
-        } else if (!placedBackend && cloned < maxBeams) {
+        } else if ((!placedBackend || fallback) && cloned < maxBeams) {
             auto& b = beams[key];
             if (b.tier != tier) {
                 detach(b);
@@ -137,6 +145,7 @@ void updateBeams(std::span<Sample> samples, const FrameIndex& index, Camera& cam
             }
             sample.cloned =
                 place(b, *root, ref, camera.world.translate, right, dt, time, sample.distance, sample.point);
+            if (fallback && !sample.cloned) recovery->second.retry = now + std::chrono::seconds(5);
             if (sample.cloned) {
                 ++cloned;
             }
@@ -163,8 +172,7 @@ void updateLights(std::span<Sample> samples, const FrameIndex& index, Camera& ca
             continue;
         }
         auto i = index.find(slot.key);
-        if (!enabledLights || !i || samples[*i].distance >= limit ||
-            (shineCompat && samples[*i].tier == Tier::legendary)) {
+        if (!enabledLights || !i || samples[*i].distance >= limit) {
             off(slot);
         } else {
             samples[*i].light = &slot;
@@ -176,7 +184,7 @@ void updateLights(std::span<Sample> samples, const FrameIndex& index, Camera& ca
     LightPlan plan;
     for (unsigned i = 0; i < samples.size(); ++i) {
         auto& s = samples[i];
-        if (s.distance >= limit || (shineCompat && s.tier == Tier::legendary)) {
+        if (s.distance >= limit) {
             continue;
         }
         plan.add({s.key, s.tier, s.distance, s.light != nullptr, camera.PointInFrustum(s.point, 48.f)}, i,

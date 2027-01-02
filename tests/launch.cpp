@@ -20,5 +20,11 @@ int main() {
     auto capped = plan({0, 0, 0}, 1, 1, 1, 100);
     check(capped && magnitude(capped->delta) <= 2.501f);
     check(!plan({NAN, 0, 0}, 1, 0, 0, 8));
+    auto fountain = plan({0,0,-.25f},.04f,.24f,0,8,true);
+    check(fountain && fountain->delta.z - .25f > 4.f && fountain->delta.x > .95f);
+    auto maximum = plan({0,0,0},1.f,.5f,0,20,true);
+    check(maximum && magnitude(maximum->delta) <= 6.f);
+    check(!plan({0,0,0},1.f,0,0,0,true));
+    check(!plan({0,0,0},.001f,0,0,8,true));
     std::cout << "Launch planning tests passed\n";
 }

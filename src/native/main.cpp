@@ -1,8 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <RE/Fallout.h>
+#include <RE/B/BarterMenu.h>
+#include <RE/B/BGSSoundOutput.h>
+#include <RE/B/BGSSoundDescriptorForm.h>
+#include <deque>
+#include <RE/C/ContainerMenu.h>
+#include <RE/H/HUDMenu.h>
+#include <RE/E/ExamineMenu.h>
+#include <RE/B/BSInputEnableLayer.h>
+#include <RE/B/BSInputEnableManager.h>
+#include <RE/C/ControlMap.h>
+#include <RE/P/PlayerControls.h>
+#include <Scaleform/G/GFx_FunctionHandler.h>
+#include <Scaleform/G/GFx_Movie.h>
+#include <Scaleform/G/GFx_Value.h>
+#include "lootbeams/menu_color.hpp"
+#include "lootbeams/legendary_api.hpp"
+#include <RE/B/bhkPickData.h>
+#include <RE/C/COL_LAYER.h>
+#include "lootbeams/encounter.hpp"
+#include <RE/M/MiddleHighProcessData.h>
+#include <RE/P/ProcessLists.h>
+#include <RE/S/SIT_SLEEP_STATE.h>
+#include <RE/N/NEW_REFR_DATA.h>
+#include <RE/P/PowerArmor.h>
+#include <RE/R/REFR_LOCK.h>
+#include <RE/Q/QuickContainerMode.h>
+#include <RE/Q/QuickContainerStateEvent.h>
 #include <F4SE/F4SE.h>
 #include "lootbeams/calibration.hpp"
 #include "lootbeams/loot.hpp"
+#include "lootbeams/items.hpp"
+#include <unordered_map>
+#include <RE/A/AlchemyItem.h>
+#include <RE/B/BGSNote.h>
+#include <RE/T/TESObjectBOOK.h>
+#include <RE/T/TESLevItem.h>
+#include <RE/L/LEVELED_OBJECT.h>
+#include "lootbeams/loot_midget.hpp"
+namespace { bool legendary(const RE::ExtraDataList*); }
 #include "death_drop.hpp"
 #include "visual.hpp"
 #include <atomic>
@@ -12,6 +48,7 @@
 #include <unordered_set>
 
 namespace {
+namespace lootmidget { inline void queueTest(); }
 using namespace lootbeams;
 using namespace std::chrono_literals;
 std::atomic_uint64_t generation{0};
@@ -70,9 +107,11 @@ Stats stats(const Data& d) {
             float(d.value),
             gun ? std::optional<float>(d.ammoCapacity) : std::nullopt,
             gun ? std::optional<float>(d.maxRange) : std::nullopt,
-            gun ? std::optional<float>(std::max(0, int(d.accuracyBonus))) : std::nullopt,
+            gun ? std::optional<float>(static_cast<float>(std::max(0, int(d.accuracyBonus)))) : std::nullopt,
             d.speed > 0 ? std::optional<float>(d.speed) : std::nullopt};
 }
+// Effects listed in the game's legendary rules; filled by Loot Midgets.
+std::unordered_set<std::uint32_t> ruleLegendaryMods;
 bool legendary(const RE::ExtraDataList* extra) {
     if (!extra) {
         return false;
@@ -88,6 +127,9 @@ bool legendary(const RE::ExtraDataList* extra) {
         auto mod = RE::TESForm::GetFormByID<RE::BGSMod::Attachment::Mod>(entry.objectID);
         if (!mod) {
             continue;
+        }
+        if (ruleLegendaryMods.contains(entry.objectID)) {
+            return true;
         }
         auto slot = RE::BGSKeyword::GetTypedKeywordByIndex(RE::KeywordType::kAttachPoint,
                                                            mod->attachPoint.keywordIndex);
@@ -113,6 +155,8 @@ void calibrate() {
     REX::INFO("Calibrated {} weapon base forms", count);
 }
 #include "loot_options.inc"
+#include "menu_color.inc"
+#include "loot_midget.hpp"
 void scan(std::chrono::steady_clock::time_point now);
 #include "tracking.inc"
 
@@ -156,7 +200,7 @@ void scan(Clock::time_point now) {
         Key key = handle.get_handle();
         auto event = fresh.find(key);
         auto dropped = event == fresh.end() ? now - 10s : event->second;
-        if (rating->tier == Tier::legendary && options.sound && !options.shine && event != fresh.end() &&
+        if (legendaryTier(rating->tier) && options.sound && !lootmidget::launchAudio.contains(key) && event != fresh.end() &&
             now - dropped < 1s && sounded.insert(key).second) {
             soundDrop(obj, p);
         }
@@ -189,7 +233,10 @@ void applySettings(settings::Values values) {
     currentSettings = std::move(values);
     visual::loadConfig(currentSettings);
     options.load(currentSettings);
-    visual::shineCompat = options.shine;
+    weaponui::enabled = settings::number(currentSettings, "main:bWeaponNameColors", 1, 0, 1) != 0;
+    weaponui::debug = settings::number(currentSettings, "main:bDebugLog", 0, 0, 1) != 0;
+    weaponui::reset();
+    lootmidget::loadConfig(currentSettings);
 
     nextSelection = {};
     nextWorld = {};
@@ -221,11 +268,15 @@ void loop() {
             auto player = RE::PlayerCharacter::GetSingleton();
             if (!ui || !player || !player->GetParentCell() ||
                 ui->GetMenuOpen(RE::BSFixedString("LoadingMenu"))) {
+                lootmidget::burst::clear();
+                lootmidget::clearPlans();
                 visual::clear();
                 visual::weaponAnchors.clear();
                 resetTracking();
                 return;
             }
+            weaponui::tick(*ui, *player, now);
+            lootmidget::tickVoicePitch();
             if (ui->menuMode > 0) {
                 visual::lateSession.store(false, std::memory_order_release);
                 nextSelection = {};
@@ -240,11 +291,14 @@ void loop() {
                     deathdrop::loadConfig(currentSettings);
                 }
             }
+            lootmidget::frame(*player, dt);
             if (now - lastDrop >= 250ms) {
                 deathdrop::tick();
+                lootmidget::tick();
                 lastDrop = now;
             }
             deathdrop::tickLaunches();
+            lootmidget::tickLaunches();
             auto currentCell = player->GetParentCell()->GetFormID();
             if (currentCell != cellID) {
                 visual::lateSession.store(false);
@@ -294,6 +348,7 @@ void message(F4SE::MessagingInterface::Message* m) {
         calibrate();
         events.start();
         deathdrop::registerSink();
+        lootmidget::registerSink();
         visual::initLights();
         if (!started.exchange(true)) {
             std::thread(loop).detach();
@@ -305,6 +360,8 @@ void message(F4SE::MessagingInterface::Message* m) {
         visual::clear();
         visual::weaponAnchors.clear();
         deathdrop::clear();
+        lootmidget::clear();
+        weaponui::reset();
         resetTracking();
         break;
     case F4SE::MessagingInterface::kPostLoadGame:
@@ -317,6 +374,9 @@ void message(F4SE::MessagingInterface::Message* m) {
         applySettings(settings::read());
         resetTracking();
         deathdrop::begin(currentSettings);
+        lootmidget::begin(currentSettings);
+        ruleLegendaryMods.clear();
+        lootmidget::refreshLegendaryMods();
         active = true;
         break;
     default:
@@ -336,6 +396,9 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se) {
     if (!messaging->RegisterListener(message)) {
         return false;
     }
+    if (auto sf = F4SE::GetScaleformInterface(); !sf || !sf->Register("LootBeams", weaponui::install))
+        REX::WARN("Weapon name color callback unavailable");
+    lootmidget::registerSerialization();
     if (settings::number(settings::read(), "main:bLatePlacedSync", 1, 0, 1)) {
         visual::installLatePlacedHook();
     } else {
@@ -344,3 +407,4 @@ F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* f4se) {
     REX::INFO("LootBeams 1.0.1 native runtime initialized");
     return true;
 }
+
