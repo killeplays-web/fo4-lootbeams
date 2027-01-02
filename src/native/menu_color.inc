@@ -73,7 +73,9 @@ inline void addLegendary(Index& index, std::string_view label,
             index.addEffectStars(name, 1);
     }
 }
+#include "workbench_trace.inc"
 inline void reset() {
+    benchtrace::trace = {};
     std::lock_guard guard(mutex);
     cache = {};
     owners = {};
@@ -337,6 +339,7 @@ void scheduleRepaint(Menu* menu, Page page) {
 }
 #include "loot_labels.inc"
 inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) {
+    benchtrace::sample(ui, now);
     if (!enabled) {
         labels::schedule(now,{},true);
         return;
@@ -372,7 +375,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
     auto shop = ui.GetMenu<RE::BarterMenu>();
     warm(container, chest && chest->OnStack() ? inventoryOwners(*chest.get()) : Owners{});
     warm(barter, shop && shop->OnStack() ? inventoryOwners(*shop.get()) : Owners{});
-    if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
+    if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack() && !menu->queueHide && !menu->hiding) {
         if (now >= nextWarm[examine]) {
             request(examine);
             nextWarm[examine] = now + 750ms;
@@ -415,7 +418,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
             }
             if (auto ref = handle.get(); ref && !ref->IsDeleted()) collect(*ref,result,Page::quick);
         } else if (i == examine) {
-            if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
+            if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack() && !menu->queueHide && !menu->hiding) {
                 auto obj = menu->GetCurrentObj();
                 if (obj) {
                     if (auto label = menu->GetCurrentName(); label && *label) {
@@ -428,7 +431,7 @@ inline void tick(RE::UI& ui, RE::PlayerCharacter& player, Time::time_point now) 
                 }
             }
         } else if (i == workbench) {
-            if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack()) {
+            if (auto menu = ui.GetMenu<RE::ExamineMenu>(); menu && menu->OnStack() && !menu->queueHide && !menu->hiding) {
                 auto collectHandle = [&](RE::ObjectRefHandle handle) {
                     if (auto ref = handle.get(); ref && !ref->IsDeleted()) {
                         collect(*ref,result,Page::workbench);

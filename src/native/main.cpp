@@ -7,6 +7,10 @@
 #include <RE/C/ContainerMenu.h>
 #include <RE/H/HUDMenu.h>
 #include <RE/E/ExamineMenu.h>
+#include <RE/B/BSInputEnableLayer.h>
+#include <RE/B/BSInputEnableManager.h>
+#include <RE/C/ControlMap.h>
+#include <RE/P/PlayerControls.h>
 #include <Scaleform/G/GFx_FunctionHandler.h>
 #include <Scaleform/G/GFx_Movie.h>
 #include <Scaleform/G/GFx_Value.h>
